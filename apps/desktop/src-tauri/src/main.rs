@@ -12,6 +12,7 @@ use orchard_core::protocol::{ErrorCode, Failure, Reply, Request, Snapshot};
 use orchard_service::client::{Client, ClientError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 const SERVICE_EVENT: &str = "service";
 const RETRY: Duration = Duration::from_secs(1);
@@ -49,6 +50,35 @@ async fn call(paths: State<'_, Paths>, request: Request) -> Result<Reply, Failur
             message: other.to_string(),
         },
     })
+}
+
+/// Returns nothing if the person closed the dialog.
+#[tauri::command]
+async fn choose_folder(window: tauri::Window) -> Result<Option<String>, Failure> {
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .pick_folder(move |folder| {
+            let _ = send.send(folder);
+        });
+    let failed = |message: String| Failure {
+        code: ErrorCode::Internal,
+        message,
+    };
+    let folder = chosen
+        .await
+        .map_err(|_| failed("The folder dialog could not be opened.".into()))?;
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    let path = folder.into_path().map_err(|e| failed(e.to_string()))?;
+    let path = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| failed("The name of that folder is not valid text.".into()))?;
+    Ok(Some(path))
 }
 
 fn publish(app: &AppHandle, service: Service) {
@@ -150,9 +180,10 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_dialog::init())
         .manage(Latest(Mutex::new(Service::Connecting)))
         .manage(paths.clone())
-        .invoke_handler(tauri::generate_handler![call, current])
+        .invoke_handler(tauri::generate_handler![call, current, choose_folder])
         .setup(move |app| {
             tauri::async_runtime::spawn(follow(app.handle().clone(), paths));
             Ok(())

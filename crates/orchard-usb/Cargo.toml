@@ -22,3 +22,4 @@ workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rsa = "0.9"
 tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

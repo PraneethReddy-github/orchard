@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::source::{Source, SourceError};
+
 /// A reading that may legitimately be absent. Never collapse this to zero.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -110,6 +112,8 @@ pub trait DeviceBus: Send + Sync {
     async fn request_trust(&self, udid: &str) -> Result<Trust, DeviceError>;
     /// Removes this computer's pairing with the device.
     async fn forget(&self, udid: &str) -> Result<(), DeviceError>;
+    /// Opens the device's media for reading. The source blocks, so use it on a blocking thread.
+    async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError>;
 }
 
 /// Hides all but the last four characters of an identifier.

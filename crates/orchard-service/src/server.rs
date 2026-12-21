@@ -8,22 +8,32 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use orchard_core::device::Link;
 use orchard_core::product;
 use orchard_core::protocol::{
-    Call, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine,
+    Call, ConnectedDevice, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
+use crate::diagnose::{System, diagnose};
 use crate::hub::Hub;
+use crate::importer::Importer;
 
 const MAX_CLIENTS: usize = 32;
 const MAX_RUNNING: usize = 8;
 const FIRST_MESSAGE: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(10);
 const IDLE: Duration = Duration::from_secs(60);
+
+/// Everything a request can reach.
+#[derive(Clone)]
+pub struct App {
+    pub hub: Arc<Hub>,
+    pub importer: Arc<Importer>,
+}
 
 /// Held for the life of the service so a second instance cannot start.
 pub struct InstanceLock(#[expect(dead_code, reason = "dropping the file releases the lock")] File);
@@ -56,7 +66,7 @@ pub fn bind(path: &Path, _lock: &InstanceLock) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-pub async fn serve(listener: UnixListener, hub: Arc<Hub>, owner: u32) {
+pub async fn serve(listener: UnixListener, app: App, owner: u32) {
     let slots = Arc::new(Semaphore::new(MAX_CLIENTS));
     loop {
         let stream = match listener.accept().await {
@@ -76,9 +86,9 @@ pub async fn serve(listener: UnixListener, hub: Arc<Hub>, owner: u32) {
             tracing::warn!("refused a connection because too many clients are connected");
             continue;
         };
-        let hub = hub.clone();
+        let app = app.clone();
         tokio::spawn(async move {
-            if let Err(error) = converse(stream, hub).await {
+            if let Err(error) = converse(stream, app).await {
                 tracing::debug!(%error, "client connection ended");
             }
             drop(slot);
@@ -88,7 +98,7 @@ pub async fn serve(listener: UnixListener, hub: Arc<Hub>, owner: u32) {
 
 type Lines = Framed<UnixStream, LinesCodec>;
 
-async fn converse(stream: UnixStream, hub: Arc<Hub>) -> Result<(), LinesCodecError> {
+async fn converse(stream: UnixStream, app: App) -> Result<(), LinesCodecError> {
     let mut lines = Framed::new(stream, LinesCodec::new_with_max_length(MAX_LINE));
     let Ok(Some(first)) = tokio::time::timeout(FIRST_MESSAGE, lines.next()).await else {
         return Ok(());
@@ -97,7 +107,7 @@ async fn converse(stream: UnixStream, hub: Arc<Hub>) -> Result<(), LinesCodecErr
         return Ok(());
     }
 
-    let mut updates = hub.subscribe();
+    let mut updates = app.hub.subscribe();
     let mut subscribed = false;
     // Slow requests run beside the loop, so they never hold back updates.
     let mut running = JoinSet::new();
@@ -112,9 +122,9 @@ async fn converse(stream: UnixStream, hub: Arc<Hub>) -> Result<(), LinesCodecErr
                         send(&mut lines, &ServerLine::Ok { id, reply: Reply::Done }).await?;
                     }
                     Ok(call) => {
-                        let hub = hub.clone();
+                        let app = app.clone();
                         // Its own task finishes what it started even if the client leaves.
-                        let work = tokio::spawn(async move { handle(&hub, call.request).await });
+                        let work = tokio::spawn(async move { handle(&app, call.request).await });
                         running.spawn(async move {
                             match work.await.unwrap_or_else(|error| Err(stopped(&error))) {
                                 Ok(reply) => ServerLine::Ok { id: call.id, reply },
@@ -204,7 +214,8 @@ async fn send(lines: &mut Lines, line: &ServerLine) -> Result<(), LinesCodecErro
         .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
 }
 
-async fn handle(hub: &Hub, request: Request) -> Result<Reply, Failure> {
+async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
+    let App { hub, importer } = app;
     match request {
         Request::Health => Ok(Reply::Health(hub.health())),
         Request::Snapshot => Ok(Reply::Snapshot(hub.snapshot())),
@@ -213,10 +224,70 @@ async fn handle(hub: &Hub, request: Request) -> Result<Reply, Failure> {
             Ok(Reply::Done)
         }
         Request::RequestTrust { udid } => hub.request_trust(&udid).await.map(Reply::Trust),
-        Request::Forget { udid } => hub.forget(&udid).await.map(|()| Reply::Done),
-        Request::Settings => hub.settings().map(Reply::Settings),
-        Request::SaveSettings { settings } => hub.save_settings(&settings).map(|()| Reply::Done),
+        Request::Forget { udid } => {
+            let forgotten = hub.forget(&udid).await;
+            // Declined while the device is there, so it stays in the list with its work.
+            let stays = hub.snapshot().remembered.iter().any(|d| d.udid == udid);
+            if !stays {
+                let importer = importer.clone();
+                let _ = tokio::task::spawn_blocking(move || importer.forget(&udid)).await;
+            }
+            forgotten.map(|()| Reply::Done)
+        }
+        Request::Diagnose => {
+            let now = hub.snapshot();
+            let usb = |d: &&ConnectedDevice| d.link == Link::Usb;
+            let seen = now.connected.iter().filter(usb).count();
+            let archives = &now.imports.archives;
+            let checks = diagnose(&System::default(), &now.bus, seen, archives).await;
+            Ok(Reply::Diagnosis(checks))
+        }
         Request::Hello { .. } | Request::Subscribe => Err(Failure {
+            code: ErrorCode::BadRequest,
+            message: "That request is not valid here.".into(),
+        }),
+        // These read files and can wait for the store, which must not hold up others.
+        request => {
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || handle_slow(&app, request))
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::error!(%error, "a request ended early");
+                    Err(Failure {
+                        code: ErrorCode::Internal,
+                        message: "The service ran into an error. Its log has the details.".into(),
+                    })
+                })
+        }
+    }
+}
+
+fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
+    let importer = &app.importer;
+    match request {
+        Request::Settings => app.hub.settings().map(Reply::Settings),
+        Request::SaveSettings { settings } => {
+            app.hub.save_settings(&settings).map(|()| Reply::Done)
+        }
+        Request::Scan { udid } => importer.rescan(&udid).map(|()| Reply::Done),
+        Request::AddArchive { path } => importer.add_archive(&path).map(Reply::Archive),
+        Request::StartImport {
+            udid,
+            archive,
+            selection,
+            on_conflict,
+        } => importer
+            .start(&udid, &archive, &selection, on_conflict)
+            .map(Reply::Import),
+        Request::ImportOnConnect { udid, on } => {
+            importer.import_on_connect(&udid, on).map(|()| Reply::Done)
+        }
+        Request::PauseImport { job } => importer.pause(job).map(|()| Reply::Done),
+        Request::ResumeImport { job } => importer.resume(job).map(|()| Reply::Done),
+        Request::CancelImport { job } => importer.cancel(job).map(|()| Reply::Done),
+        Request::RetryFailed { job } => importer.retry_failed(job).map(|()| Reply::Done),
+        Request::Failures { job } => importer.failures(job).map(Reply::Failures),
+        _ => Err(Failure {
             code: ErrorCode::BadRequest,
             message: "That request is not valid here.".into(),
         }),

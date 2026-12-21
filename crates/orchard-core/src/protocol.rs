@@ -1,9 +1,14 @@
 //! Versioned JSON lines spoken over the per-user socket.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use crate::copy::OnConflict;
 use crate::device::{Facts, Link, Trust};
-use crate::store::{RememberedDevice, Settings};
+use crate::store::{
+    ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
+};
 
 pub const PROTOCOL: u32 = 1;
 /// Longest accepted line. Bulk data never travels over this socket.
@@ -32,6 +37,42 @@ pub enum Request {
     SaveSettings {
         settings: Settings,
     },
+    /// Looks for common reasons why devices or imports do not work.
+    Diagnose,
+    /// Reads the device's media list again.
+    Scan {
+        udid: String,
+    },
+    /// Uses an existing folder as an archive for imported originals.
+    AddArchive {
+        path: String,
+    },
+    StartImport {
+        udid: String,
+        archive: String,
+        selection: Selection,
+        on_conflict: OnConflict,
+    },
+    /// Imports everything new into the latest archive whenever the device connects.
+    ImportOnConnect {
+        udid: String,
+        on: bool,
+    },
+    PauseImport {
+        job: i64,
+    },
+    ResumeImport {
+        job: i64,
+    },
+    CancelImport {
+        job: i64,
+    },
+    RetryFailed {
+        job: i64,
+    },
+    Failures {
+        job: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +92,10 @@ pub enum Reply {
     Snapshot(Snapshot),
     Settings(Settings),
     Trust(Trust),
+    Archive(ArchiveRecord),
+    Import(Started),
+    Failures(Vec<Failed>),
+    Diagnosis(Vec<Check>),
     Done,
 }
 
@@ -61,6 +106,10 @@ pub enum ErrorCode {
     BadRequest,
     IncompatibleProtocol,
     UnknownDevice,
+    UnknownImport,
+    UnknownArchive,
+    NotScanned,
+    ArchiveUnavailable,
     DeviceGone,
     DeviceTimeout,
     BusUnavailable,
@@ -73,6 +122,27 @@ pub enum ErrorCode {
 pub struct Failure {
     pub code: ErrorCode,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum Finding {
+    DeviceService,
+    Cable,
+    Speed,
+    OtherPrograms,
+    DeadMounts,
+    ImportFolder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Check {
+    pub finding: Finding,
+    /// Absent if it could not be found out.
+    pub ok: Option<bool>,
+    pub detail: Option<String>,
 }
 
 /// One line from the service.
@@ -114,6 +184,56 @@ pub struct Snapshot {
     pub bus: Bus,
     pub connected: Vec<ConnectedDevice>,
     pub remembered: Vec<RememberedDevice>,
+    pub imports: Imports,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Started {
+    Queued {
+        job: i64,
+    },
+    /// The archive has everything the last scan found.
+    NothingNew,
+    /// Unfinished imports already cover all of it.
+    AlreadyQueued,
+    /// Nothing new was found, but the device could not be read completely.
+    ScanIncomplete,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Imports {
+    pub archives: Vec<ArchiveRecord>,
+    /// Whether the folder that is used now can be read.
+    pub reachable: bool,
+    /// The most recent imports, newest first.
+    pub jobs: Vec<JobSummary>,
+    /// Keyed by device identifier.
+    pub media: BTreeMap<String, DeviceMedia>,
+    pub active: Vec<Active>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct DeviceMedia {
+    /// Files found so far while a scan runs.
+    pub scanning: Option<u64>,
+    /// Why the device's files could not be listed the last time.
+    pub problem: Option<String>,
+    pub library: Option<Library>,
+}
+
+/// The file an import copies right now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Active {
+    pub job: i64,
+    pub path: String,
+    pub size: u64,
+    pub copied: u64,
+    pub bytes_per_second: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

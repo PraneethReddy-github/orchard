@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust, mask};
 use orchard_core::product;
-use orchard_core::protocol::{Bus, ConnectedDevice, ErrorCode, Failure, Health, Snapshot};
-use orchard_core::store::{Settings, Store, StoreError};
+use orchard_core::protocol::{Bus, ConnectedDevice, ErrorCode, Failure, Health, Imports, Snapshot};
+use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -63,7 +63,8 @@ struct Session {
 struct State {
     bus: Bus,
     sessions: BTreeMap<String, Session>,
-    store: Store,
+    imports: Imports,
+    remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
 
@@ -72,6 +73,8 @@ pub struct Hub {
     timing: Timing,
     simulated: bool,
     started: Instant,
+    /// Always locked after `state`, never before it.
+    store: Arc<Mutex<Store>>,
     state: Mutex<State>,
     published: watch::Sender<Snapshot>,
 }
@@ -79,26 +82,30 @@ pub struct Hub {
 impl Hub {
     pub fn new(
         bus: Arc<dyn DeviceBus>,
-        store: Store,
+        store: Arc<Mutex<Store>>,
         timing: Timing,
         simulated: bool,
     ) -> Result<Arc<Self>, StoreError> {
+        let remembered = lock(&store).remembered()?;
         let first = Snapshot {
             revision: 0,
             simulated,
             bus: Bus::Starting,
             connected: Vec::new(),
-            remembered: store.remembered()?,
+            remembered: remembered.clone(),
+            imports: Imports::default(),
         };
         Ok(Arc::new(Self {
             bus,
             timing,
             simulated,
             started: Instant::now(),
+            store,
             state: Mutex::new(State {
                 bus: Bus::Starting,
                 sessions: BTreeMap::new(),
-                store,
+                imports: Imports::default(),
+                remembered,
                 next_generation: 0,
             }),
             published: watch::channel(first).0,
@@ -114,6 +121,26 @@ impl Hub {
             self.apply(event);
         }
         watcher.abort();
+    }
+
+    pub fn set_imports(&self, imports: Imports) {
+        let mut state = self.lock();
+        state.imports = imports;
+        self.publish(&state);
+    }
+
+    /// For changes to remembered devices that were made directly in the store.
+    pub fn reload_remembered(&self) {
+        let mut state = self.lock();
+        self.reload(&mut state);
+        self.publish(&state);
+    }
+
+    fn reload(&self, state: &mut State) {
+        match lock(&self.store).remembered() {
+            Ok(devices) => state.remembered = devices,
+            Err(error) => tracing::error!(%error, "could not read remembered devices"),
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
@@ -136,7 +163,7 @@ impl Hub {
     }
 
     pub fn settings(&self) -> Result<Settings, Failure> {
-        self.lock().store.settings().map_err(storage)
+        lock(&self.store).settings().map_err(storage)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<(), Failure> {
@@ -144,7 +171,7 @@ impl Hub {
             code: ErrorCode::BadRequest,
             message: message.into(),
         })?;
-        self.lock().store.save_settings(settings).map_err(storage)
+        lock(&self.store).save_settings(settings).map_err(storage)
     }
 
     pub fn refresh(&self) {
@@ -159,7 +186,7 @@ impl Hub {
     }
 
     /// Removes this computer's pairing and the record of the device.
-    pub async fn forget(&self, udid: &str) -> Result<(), Failure> {
+    pub async fn forget(self: &Arc<Self>, udid: &str) -> Result<(), Failure> {
         let attached = self.lock().sessions.contains_key(udid);
         let unpaired = if attached {
             self.command(udid, Command::Forget).await
@@ -174,9 +201,21 @@ impl Hub {
         if attached && unpaired.is_err() {
             return unpaired;
         }
-        let state = self.lock();
-        state.store.forget(udid).map_err(storage)?;
-        self.publish(&state);
+        let (hub, udid) = (self.clone(), udid.to_owned());
+        let remove = move || {
+            // First and alone, because a long list takes a moment to delete.
+            lock(&hub.store).forget(&udid).map_err(storage)?;
+            let mut state = hub.lock();
+            hub.reload(&mut state);
+            hub.publish(&state);
+            Ok(())
+        };
+        tokio::task::spawn_blocking(remove)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "forgetting a device failed");
+                Err(failure(&DeviceError::Gone))
+            })?;
         unpaired
     }
 
@@ -278,7 +317,7 @@ impl Hub {
                         _ => declined = false,
                     }
                     let trust = report.trust;
-                    self.record(&udid, generation, report);
+                    self.record(&udid, generation, report).await;
                     trust
                 }
                 // Asking again would replace a pairing that other programs share, so it
@@ -291,7 +330,7 @@ impl Hub {
                         step = Step::Ask(Some(reply));
                         continue;
                     }
-                    self.record(&udid, generation, report);
+                    self.record(&udid, generation, report).await;
                     let _ = reply.send(Ok(trust));
                     trust
                 }
@@ -301,7 +340,8 @@ impl Hub {
                     declined = trust == Trust::Denied;
                     // Trusted is published together with the facts that are read next.
                     if trust != Trust::Trusted {
-                        self.record(&udid, generation, Report { trust, facts: None });
+                        self.record(&udid, generation, Report { trust, facts: None })
+                            .await;
                     }
                     if let Some(reply) = reply {
                         prompted = Some(Instant::now());
@@ -363,32 +403,37 @@ impl Hub {
         })
     }
 
+    /// Off the async threads, because the store can be busy with a large import.
+    async fn record(self: &Arc<Self>, udid: &str, generation: u64, report: Report) {
+        let (hub, udid) = (self.clone(), udid.to_owned());
+        let work = move || hub.record_now(&udid, generation, report);
+        if let Err(error) = tokio::task::spawn_blocking(work).await {
+            tracing::error!(%error, "could not record a device");
+        }
+    }
+
     /// Ignores results that belong to an attachment that has ended.
-    fn record(&self, udid: &str, generation: u64, report: Report) {
+    fn record_now(&self, udid: &str, generation: u64, report: Report) {
         let mut state = self.lock();
-        let State {
-            sessions, store, ..
-        } = &mut *state;
-        let Some(session) = sessions
+        let Some(session) = state
+            .sessions
             .get_mut(udid)
             .filter(|s| s.generation == generation)
         else {
             return;
         };
-        if let Some(facts) = &report.facts
-            && let Err(error) = store.remember(udid, facts, now())
-        {
-            tracing::error!(%error, "could not remember a device");
-        }
+        let facts = report.facts.clone();
         session.report = report;
+        if let Some(facts) = facts {
+            if let Err(error) = lock(&self.store).remember(udid, &facts, now()) {
+                tracing::error!(%error, "could not remember a device");
+            }
+            self.reload(&mut state);
+        }
         self.publish(&state);
     }
 
     fn publish(&self, state: &State) {
-        let remembered = state.store.remembered().unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read remembered devices");
-            self.published.borrow().remembered.clone()
-        });
         // Connection order keeps a device in place while others come and go.
         let mut sessions: Vec<_> = state.sessions.iter().collect();
         sessions.sort_by_key(|(_, session)| session.generation);
@@ -412,7 +457,8 @@ impl Hub {
                 simulated: self.simulated,
                 bus: state.bus.clone(),
                 connected,
-                remembered,
+                remembered: state.remembered.clone(),
+                imports: state.imports.clone(),
             };
             if *current == next {
                 return false;
@@ -424,19 +470,24 @@ impl Hub {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
-fn now() -> i64 {
+/// A panic elsewhere never leaves these values half changed, so they stay usable.
+pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn storage(error: StoreError) -> Failure {
+pub(crate) fn storage(error: StoreError) -> Failure {
     tracing::error!(%error, "storage failed");
     Failure {
         code: ErrorCode::Internal,

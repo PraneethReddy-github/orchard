@@ -4,12 +4,16 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
 import type { ConnectedDevice } from './bindings/ConnectedDevice'
 import type { Facts } from './bindings/Facts'
+import type { Imports } from './bindings/Imports'
+import type { JobSummary } from './bindings/JobSummary'
+import type { Library } from './bindings/Library'
 import type { Snapshot } from './bindings/Snapshot'
 import type { Service } from './service'
 
 interface Bridge {
   first: unknown
   calls: unknown[]
+  folder?: string | null
   answers?: Record<string, () => Promise<unknown>>
   emit?: (event: { payload: unknown }) => void
 }
@@ -19,6 +23,7 @@ const bridge = vi.hoisted((): Bridge => ({ first: null, calls: [] }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: { request: { method: string } }) => {
     if (command === 'current') return Promise.resolve(bridge.first)
+    if (command === 'choose_folder') return Promise.resolve(bridge.folder)
     bridge.calls.push(args?.request)
     const answer = bridge.answers?.[args?.request.method ?? '']
     if (answer) return answer()
@@ -68,13 +73,20 @@ const phone: ConnectedDevice = {
   facts,
 }
 
+const nothing: Imports = { archives: [], reachable: true, jobs: [], media: {}, active: [] }
+
 function connected(...devices: ConnectedDevice[]): Service {
+  return importing(nothing, ...devices)
+}
+
+function importing(imports: Imports, ...devices: ConnectedDevice[]): Service {
   const snapshot: Snapshot = {
     revision: 1,
     simulated: false,
     bus: { state: 'online' },
     connected: devices,
     remembered: [],
+    imports,
   }
   return { state: 'connected', snapshot }
 }
@@ -192,4 +204,124 @@ test('settings that cannot be read are reported on their page', async () => {
   render(<App />)
   await userEvent.click(await screen.findByRole('button', { name: 'Settings' }))
   expect((await screen.findByRole('alert')).textContent).toBe('Not readable.')
+})
+
+const library: Library = {
+  scanned: 1,
+  unread: 0,
+  assets: 10,
+  files: 14,
+  bytes: 5e9,
+  new_assets: 3,
+  new_files: 4,
+  new_bytes: 2e9,
+  oldest: 1.5e12,
+  newest: 1.7e12,
+  hints: null,
+}
+const archive = { id: 'archive-1', path: '/media/photos' }
+const job: JobSummary = {
+  id: 7,
+  device: phone.udid,
+  archive: archive.id,
+  state: 'running',
+  waiting_for: null,
+  created: 1,
+  finished: null,
+  files: 4,
+  bytes: 2e9,
+  settled_files: 1,
+  settled_bytes: 5e8,
+  imported: 1,
+  already_present: 0,
+  skipped: 0,
+  failed: 0,
+}
+
+function withLibrary(change: Partial<Library>, more: Partial<Imports> = {}): Service {
+  const media = {
+    [phone.udid]: { scanning: null, problem: null, library: { ...library, ...change } },
+  }
+  return importing({ ...nothing, media, ...more }, phone)
+}
+
+test('an import asks for a folder first and closing the dialog changes nothing', async () => {
+  bridge.first = withLibrary({})
+  bridge.folder = null
+  render(<App />)
+  const choose = await screen.findByRole('button', { name: 'Choose a folder' })
+  await userEvent.click(choose)
+  expect(bridge.calls).not.toContainEqual(expect.objectContaining({ method: 'add_archive' }))
+  bridge.folder = '/media/photos'
+  await userEvent.click(choose)
+  await waitFor(() => {
+    expect(bridge.calls).toContainEqual({
+      method: 'add_archive',
+      params: { path: '/media/photos' },
+    })
+  })
+})
+
+test('importing never asks to replace existing files', async () => {
+  bridge.first = withLibrary({}, { archives: [archive] })
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Import 3 new' }))
+  expect(bridge.calls).toContainEqual({
+    method: 'start_import',
+    params: {
+      udid: phone.udid,
+      archive: archive.id,
+      selection: { kind: 'new' },
+      on_conflict: 'keep_both',
+    },
+  })
+})
+
+test('unread entries are never presented as a complete result', async () => {
+  bridge.first = withLibrary({ new_files: 0, new_assets: 0, unread: 2 }, { archives: [archive] })
+  render(<App />)
+  expect(await screen.findByText(/2 entries could not be read/)).toBeTruthy()
+})
+
+test('never calls photos saved without a warning while their drive is away', async () => {
+  const change = { new_files: 0, new_assets: 0 }
+  bridge.first = withLibrary(change, { archives: [archive], reachable: false })
+  render(<App />)
+  expect(await screen.findByText(/folder with the copies cannot be read/)).toBeTruthy()
+})
+
+test('what the Photos library claims is worded as a possibility', async () => {
+  const hints = {
+    possibly_missing: 1,
+    possibly_optimized: 20,
+    library_says_trashed: 0,
+    library_says_hidden: 0,
+    library_says_edited: 0,
+  }
+  bridge.first = withLibrary({ hints }, { archives: [archive] })
+  render(<App />)
+  expect(await screen.findByText(/1 more that may not .* may be in iCloud/)).toBeTruthy()
+  expect(screen.getByText(/20 files look like reduced copies/)).toBeTruthy()
+})
+
+test('a running import can be paused and shows real progress', async () => {
+  const active = [{ job: 7, path: 'DCIM/a.MOV', size: 1e9, copied: 5e8, bytes_per_second: 1e8 }]
+  bridge.first = withLibrary({}, { archives: [archive], jobs: [job], active })
+  render(<App />)
+  expect(await screen.findByText(/1 of 4 files, 1 GB of 2 GB/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(bridge.calls).toContainEqual({ method: 'pause_import', params: { job: 7 } })
+})
+
+test('a finished import with failures explains them and retries only those', async () => {
+  const state = 'incomplete' as const
+  const ended = { ...job, state, settled_files: 4, imported: 3, failed: 1 }
+  bridge.first = withLibrary({}, { archives: [archive], jobs: [ended] })
+  const failed = [{ path: 'DCIM/a.MOV', reason: 'the drive returned different data' }]
+  bridge.answers = { failures: () => Promise.resolve({ kind: 'failures', data: failed }) }
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Show reasons' }))
+  expect(await screen.findByText('the drive returned different data')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Try these again' }))
+  expect(bridge.calls).toContainEqual({ method: 'retry_failed', params: { job: 7 } })
 })

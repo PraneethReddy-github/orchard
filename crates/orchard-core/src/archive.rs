@@ -1,0 +1,326 @@
+//! A folder on Linux that holds imported originals.
+
+use std::collections::HashSet;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, MetadataExt, OpenOptions};
+use rustix::fs::{RenameFlags, StatVfsMountFlags, renameat_with};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+/// Orchard's own files inside an archive. Never part of the imported media.
+pub const PRIVATE: &str = ".orchard";
+const MAX_RECORD: u64 = 64 * 1024;
+const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const MARKER: &str = ".orchard/archive.json";
+/// One record per line. Later records about the same path replace earlier ones.
+const MANIFEST: &str = ".orchard/manifest.jsonl";
+pub(crate) const PARTIALS: &str = ".orchard/partial";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error("the folder cannot be opened: {0}")]
+    Unavailable(io::Error),
+    /// Usually an empty mount folder whose drive is not connected.
+    #[error("this folder is not the archive that was set up here")]
+    NotAnArchive,
+    #[error("another archive is mounted at this location")]
+    Different,
+    #[error("the archive folder cannot be written: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Proof that a file arrived, kept with the files so that it travels with the drive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// Relative to the archive.
+    pub path: String,
+    /// Relative to the device.
+    pub source: String,
+    pub size: u64,
+    pub modified_ns: i64,
+    pub sha256: String,
+    /// Unix milliseconds.
+    pub verified: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    id: String,
+}
+
+/// Every path goes through this open folder. If its drive disappears, writes
+/// fail instead of landing in the empty mount folder that is left behind, and
+/// no name can lead outside of it.
+pub struct Archive {
+    root: Dir,
+    id: String,
+}
+
+impl Archive {
+    /// Turns an existing folder into an archive, or reopens the one it already is.
+    pub fn create(path: &Path, id: &str) -> Result<Self, ArchiveError> {
+        let root = open(path)?;
+        writes_allowed(&root)?;
+        let id = match read_marker(&root)? {
+            Some(existing) => existing.id,
+            None => {
+                root.create_dir_all(PARTIALS)?;
+                let text =
+                    serde_json::to_vec(&Marker { id: id.into() }).map_err(io::Error::from)?;
+                root.write(MARKER, text)?;
+                root.open(MARKER)?.sync_all()?;
+                id.to_owned()
+            }
+        };
+        root.create_dir_all(PARTIALS)?;
+        Ok(Self { root, id })
+    }
+
+    pub fn open(path: &Path, expected: &str) -> Result<Self, ArchiveError> {
+        let root = open(path)?;
+        let marker = read_marker(&root)?.ok_or(ArchiveError::NotAnArchive)?;
+        if marker.id != expected {
+            return Err(ArchiveError::Different);
+        }
+        writes_allowed(&root)?;
+        root.create_dir_all(PARTIALS)?;
+        let id = marker.id;
+        Ok(Self { root, id })
+    }
+
+    /// For checks that must work on a write-protected drive and without knowing the ID.
+    pub fn read_only(path: &Path) -> Result<Self, ArchiveError> {
+        let root = open(path)?;
+        let id = read_marker(&root)?.ok_or(ArchiveError::NotAnArchive)?.id;
+        Ok(Self { root, id })
+    }
+
+    pub(crate) fn record(&self, evidence: &Evidence) -> io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.read(true).append(true).create(true);
+        let mut file = self.root.open_with(MANIFEST, &options)?;
+        let mut line = serde_json::to_vec(evidence)?;
+        line.push(b'\n');
+        // A crash can leave half a line, which must not swallow this one.
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                line.insert(0, b'\n');
+            }
+        }
+        file.write_all(&line)?;
+        file.sync_data()
+    }
+
+    /// Returns every readable record and how many could not be read.
+    pub fn evidence(&self) -> io::Result<(Vec<Evidence>, u64)> {
+        let file = match self.root.open(MANIFEST) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+            file => file?,
+        };
+        let mut file = BufReader::new(file);
+        let mut records: Vec<Evidence> = Vec::new();
+        // Only the path, because a damaged file can be long.
+        let mut damaged: Vec<Option<String>> = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            // Longer than any real record, so that a damaged file cannot fill the memory.
+            if (&mut file).take(MAX_RECORD).read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            match serde_json::from_slice(&line) {
+                Ok(record) => records.push(record),
+                Err(_) => damaged.push(torn_path(&line)),
+            }
+        }
+        // A crash cuts off the last record. The import then writes it once more.
+        let known: HashSet<&str> = records.iter().map(|r| r.path.as_str()).collect();
+        let lost = damaged
+            .iter()
+            .filter(|path| !path.as_ref().is_some_and(|p| known.contains(p.as_str())))
+            .count();
+        Ok((records, lost as u64))
+    }
+
+    /// Removes what imports left behind that nobody continued for a month.
+    pub fn sweep(&self) {
+        let Ok(entries) = self.root.read_dir(PARTIALS) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|at| at.into_std().elapsed().is_ok_and(|age| age > ABANDONED));
+            if old {
+                let _ = entry.remove_file();
+            }
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn root(&self) -> &Dir {
+        &self.root
+    }
+
+    pub fn free_bytes(&self) -> io::Result<u64> {
+        let stats = rustix::fs::fstatvfs(&self.root)?;
+        Ok(stats.f_bavail * stats.f_frsize)
+    }
+
+    /// Moves a finished partial into place. Fails with `AlreadyExists` rather
+    /// than replacing anything, also on file systems that ignore case.
+    pub(crate) fn publish(&self, partial: &str, target: &str) -> io::Result<()> {
+        let (folder, name) = target.rsplit_once('/').unwrap_or((".", target));
+        if !self.root.exists(folder) {
+            self.root.create_dir_all(folder)?;
+            // A folder that is lost with the power takes its files along.
+            for parent in Path::new(folder).ancestors().skip(1) {
+                self.flush(if parent == Path::new("") {
+                    Path::new(".")
+                } else {
+                    parent
+                })?;
+            }
+        }
+        // Holding the folder open keeps the file inside the archive, even if someone
+        // swaps the folder for a link right now.
+        let parent = self.root.open_dir(folder)?;
+        match renameat_with(&self.root, partial, &parent, name, RenameFlags::NOREPLACE) {
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+                self.publish_slowly(partial, &parent, name)?;
+            }
+            other => other?,
+        }
+        // The new name must survive power loss as well as the contents do.
+        self.flush(Path::new(folder))
+    }
+
+    fn flush(&self, folder: &Path) -> io::Result<()> {
+        match self.root.open(folder)?.sync_all() {
+            // Some file systems offer no way to flush a folder.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+            result => result,
+        }
+    }
+
+    /// For file systems that cannot refuse to replace while renaming.
+    fn publish_slowly(&self, partial: &str, parent: &Dir, name: &str) -> io::Result<()> {
+        match self.root.hard_link(partial, parent, name) {
+            // The partial's own name is removed by the caller.
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+            Err(_) => {}
+        }
+        // shortcut: another program could create the file between these two steps,
+        // upgrade if a file system without links and NOREPLACE must be shared.
+        if parent.symlink_metadata(name).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.root.rename(partial, parent, name)
+    }
+
+    /// Opens a partial file for writing, and creates it if needed.
+    pub(crate) fn writable(&self, path: &str) -> io::Result<cap_std::fs::File> {
+        // A second name means that a crash came right after publishing it as a link.
+        // Writing here would then change the finished file.
+        if self
+            .root
+            .symlink_metadata(path)
+            .is_ok_and(|meta| meta.nlink() > 1)
+        {
+            self.root.remove_file(path)?;
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        self.root.open_with(path, &options)
+    }
+}
+
+fn open(path: &Path) -> Result<Dir, ArchiveError> {
+    Dir::open_ambient_dir(path, ambient_authority()).map_err(ArchiveError::Unavailable)
+}
+
+/// The path in a record that was cut off after it.
+fn torn_path(line: &[u8]) -> Option<String> {
+    let rest = line.strip_prefix(br#"{"path":"#)?;
+    serde_json::Deserializer::from_slice(rest)
+        .into_iter()
+        .next()?
+        .ok()
+}
+
+/// Creating a folder that exists succeeds even on a read-only drive, so ask directly.
+fn writes_allowed(root: &Dir) -> Result<(), ArchiveError> {
+    let flags = rustix::fs::fstatvfs(root).map_err(io::Error::from)?.f_flag;
+    if flags.contains(StatVfsMountFlags::RDONLY) {
+        return Err(ArchiveError::Io(io::ErrorKind::ReadOnlyFilesystem.into()));
+    }
+    Ok(())
+}
+
+fn read_marker(root: &Dir) -> Result<Option<Marker>, ArchiveError> {
+    match root.read(MARKER) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map(Some)
+            .map_err(|_| ArchiveError::NotAnArchive),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ArchiveError::Unavailable(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_partial(dir: &Path) -> (Archive, String) {
+        let archive = Archive::create(dir, "a").unwrap();
+        let partial = format!("{PARTIALS}/p");
+        std::fs::write(dir.join(&partial), "new").unwrap();
+        (archive, partial)
+    }
+
+    #[test]
+    fn nothing_is_replaced_where_renaming_cannot_refuse_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, partial) = with_partial(dir.path());
+        std::fs::write(dir.path().join("old"), "old").unwrap();
+        let taken = archive.publish_slowly(&partial, &archive.root, "old");
+        assert_eq!(taken.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(dir.path().join("old")).unwrap(), b"old");
+        archive
+            .publish_slowly(&partial, &archive.root, "free")
+            .unwrap();
+        assert_eq!(std::fs::read(dir.path().join("free")).unwrap(), b"new");
+        // The crash window: both names still belong to the finished file.
+        use std::io::Write;
+        let mut again = archive.writable(&partial).unwrap();
+        again.write_all(b"XX").unwrap();
+        assert_eq!(std::fs::read(dir.path().join("free")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn only_abandoned_partials_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, partial) = with_partial(dir.path());
+        archive.sweep();
+        assert!(dir.path().join(&partial).exists());
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(&partial))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - ABANDONED - Duration::from_secs(60))
+            .unwrap();
+        archive.sweep();
+        assert!(!dir.path().join(&partial).exists());
+    }
+}

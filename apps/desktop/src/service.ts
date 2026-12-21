@@ -15,6 +15,11 @@ export function call(request: Request): Promise<Reply> {
   return invoke<Reply>('call', { request })
 }
 
+/** Resolves to null when the dialog was closed without a choice. */
+export function chooseFolder(): Promise<string | null> {
+  return invoke<string | null>('choose_folder')
+}
+
 /** Commands reject with a Failure, but the bridge itself can throw anything. */
 export function failureText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'message' in error) {

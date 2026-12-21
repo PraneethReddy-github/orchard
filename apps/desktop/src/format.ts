@@ -7,9 +7,18 @@ export function bytes(value: number, locale?: string): string {
   return new Intl.NumberFormat(locale, {
     style: 'unit',
     unit: units[step] ?? 'byte',
-    unitDisplay: 'short',
+    unitDisplay: step === 0 ? 'long' : 'short',
     maximumFractionDigits: step === 0 || amount >= 100 ? 0 : 1,
   }).format(amount)
+}
+
+export function count(value: number, locale?: string): string {
+  return new Intl.NumberFormat(locale).format(value)
+}
+
+/** The months between two moments, as short as the language allows. */
+export function span(from: number, to: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short' }).formatRange(from, to)
 }
 
 export function percent(fraction: number, locale?: string): string {

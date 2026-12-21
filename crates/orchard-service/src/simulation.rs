@@ -1,11 +1,13 @@
 //! Deterministic devices for tests and explicit development sessions.
 
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Facts, Link, Report, Trust};
+use orchard_core::source::{FolderSource, Meta, Source, SourceError};
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
@@ -20,6 +22,12 @@ pub struct Device {
     pub answers: Vec<Trust>,
     #[serde(default)]
     pub delay_ms: u64,
+    /// Folder that stands in for the device's media.
+    #[serde(default)]
+    pub media: Option<PathBuf>,
+    /// Pause before every 256 KiB, to make copies observable.
+    #[serde(default)]
+    pub chunk_delay_ms: u64,
 }
 
 struct Simulated {
@@ -30,14 +38,14 @@ struct Simulated {
 
 pub struct SimulatedBus {
     /// In the order they were attached.
-    devices: Mutex<Vec<Simulated>>,
+    devices: Arc<Mutex<Vec<Simulated>>>,
     events: broadcast::Sender<BusEvent>,
 }
 
 impl Default for SimulatedBus {
     fn default() -> Self {
         Self {
-            devices: Mutex::default(),
+            devices: Arc::default(),
             events: broadcast::channel(64).0,
         }
     }
@@ -182,5 +190,72 @@ impl DeviceBus for SimulatedBus {
             entry.asked = 0;
         }
         Ok(())
+    }
+
+    async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
+        let folder = self
+            .attached(udid, |d| {
+                (d.device.trust == Trust::Trusted).then(|| d.device.media.clone())
+            })
+            .map_err(|_| SourceError::Gone)?
+            .ok_or(SourceError::Locked)?
+            .ok_or(SourceError::Denied)?;
+        Ok(Box::new(SimulatedMedia {
+            folder: FolderSource::new(folder),
+            devices: self.devices.clone(),
+            udid: udid.to_owned(),
+        }))
+    }
+}
+
+/// Stops answering in the middle of a file once its device is detached.
+struct SimulatedMedia {
+    folder: FolderSource,
+    devices: Arc<Mutex<Vec<Simulated>>>,
+    udid: String,
+}
+
+impl SimulatedMedia {
+    fn check(&self) -> Result<u64, SourceError> {
+        let mut devices = self
+            .devices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        find(&mut devices, &self.udid)
+            .filter(|d| d.attached)
+            .map(|d| d.device.chunk_delay_ms)
+            .ok_or(SourceError::Gone)
+    }
+}
+
+impl Source for SimulatedMedia {
+    fn list(&mut self, folder: &str) -> Result<Vec<String>, SourceError> {
+        self.check()?;
+        self.folder.list(folder)
+    }
+
+    fn stat(&mut self, path: &str) -> Result<Meta, SourceError> {
+        self.check()?;
+        self.folder.stat(path)
+    }
+
+    fn read(
+        &mut self,
+        path: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), SourceError> {
+        let delay = self.check()?;
+        let mut cut = None;
+        let mut folder = FolderSource::new(self.folder.root());
+        folder.read(path, offset, &mut |chunk| {
+            std::thread::sleep(Duration::from_millis(delay));
+            if let Err(error) = self.check() {
+                cut = Some(error);
+                return ControlFlow::Break(());
+            }
+            sink(chunk)
+        })?;
+        cut.map_or(Ok(()), Err)
     }
 }

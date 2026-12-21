@@ -62,6 +62,10 @@ impl Paths {
         self.runtime.join("service.sock")
     }
 
+    pub fn scratch(&self) -> PathBuf {
+        self.data.join("scratch")
+    }
+
     pub fn log(&self) -> PathBuf {
         self.data.join("service.log")
     }

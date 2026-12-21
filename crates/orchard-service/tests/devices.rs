@@ -1,6 +1,6 @@
 //! Drives the real service socket with simulated devices.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
@@ -8,7 +8,8 @@ use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::hub::{Hub, Timing};
-use orchard_service::server::{self, InstanceLock};
+use orchard_service::importer::Importer;
+use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
 use std::os::unix::fs::MetadataExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -43,13 +44,20 @@ impl Fixture {
             prompt: QUICK,
             prompt_limit,
         };
-        let hub = Hub::new(bus.clone(), Store::in_memory().unwrap(), timing, true).unwrap();
+        let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));
+        let hub = Hub::new(bus.clone(), store.clone(), timing, true).unwrap();
+        let importer =
+            Importer::new(hub.clone(), bus.clone(), store, dir.path().join("scratch")).unwrap();
+        let app = App {
+            hub: hub.clone(),
+            importer,
+        };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))
             .unwrap()
             .unwrap();
         let listener = server::bind(&dir.path().join("sock"), &lock).unwrap();
         let owner = dir.path().metadata().unwrap().uid();
-        tokio::spawn(server::serve(listener, hub.clone(), owner));
+        tokio::spawn(server::serve(listener, app, owner));
         tokio::spawn(hub.run());
         let fixture = Self {
             bus,
@@ -104,6 +112,8 @@ fn device(udid: &str, name: &str, trust: Trust) -> Device {
         },
         answers: Vec::new(),
         delay_ms: 0,
+        media: None,
+        chunk_delay_ms: 0,
     }
 }
 

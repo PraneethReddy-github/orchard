@@ -3,13 +3,16 @@ import type { ConnectedDevice } from '../bindings/ConnectedDevice'
 import type { Facts } from '../bindings/Facts'
 import type { Reading } from '../bindings/Reading'
 import type { Request } from '../bindings/Request'
+import type { Snapshot } from '../bindings/Snapshot'
 import { bytes, mask, percent } from '../format'
 import { t } from '../messages'
 import { call, failureText } from '../service'
 import { DeviceFigure } from './DeviceFigure'
+import { ImportPanel } from './ImportPanel'
 import { TrustBadge, trustIcons } from './TrustBadge'
 
-export function DevicePage({ device }: { device: ConnectedDevice }) {
+export function DevicePage(props: { device: ConnectedDevice; snapshot: Snapshot }) {
+  const { device, snapshot } = props
   const { facts, trust } = device
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -78,6 +81,8 @@ export function DevicePage({ device }: { device: ConnectedDevice }) {
             {t('action.retry')}
           </button>
         )}
+
+        {trust === 'trusted' && <ImportPanel udid={device.udid} snapshot={snapshot} />}
 
         {facts && <FactList device={device} facts={facts} />}
 

@@ -4,4 +4,4 @@ export type RememberedDevice = { udid: string, name: string, model: string, os_v
 /**
  * Unix milliseconds.
  */
-last_seen: number, };
+last_seen: number, import_on_connect: boolean, };

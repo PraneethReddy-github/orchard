@@ -7,6 +7,7 @@ import { useSettings } from './settings'
 import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
 import { SettingsPage } from './ui/SettingsPage'
+import { TransferStrip } from './ui/TransferStrip'
 import { TrustBadge } from './ui/TrustBadge'
 
 type Page = 'device' | 'settings'
@@ -90,11 +91,12 @@ export function App() {
         {page === 'settings' ? (
           <SettingsPage settings={settings} error={error} onSave={save} />
         ) : device ? (
-          <DevicePage key={device.udid} device={device} />
+          <DevicePage key={device.udid} device={device} snapshot={snapshot} />
         ) : (
           <EmptyPage bus={snapshot.bus} remembered={snapshot.remembered} />
         )}
       </main>
+      <TransferStrip snapshot={snapshot} />
     </>
   )
 }
@@ -105,9 +107,8 @@ function DeviceTab(props: { device: ConnectedDevice; selected: boolean; onSelect
   return (
     <button className="tab" aria-current={props.selected} onClick={props.onSelect}>
       <Icon aria-hidden size={22} />
-      <span className="tab-name">
-        {device.facts?.name ?? `${t('unnamed')} ${device.masked_id}`}
-      </span>
+      <span className="tab-name">{device.facts?.name ?? t('unnamed')}</span>
+      {!device.facts && <span className="quiet">{device.masked_id}</span>}
       <TrustBadge trust={device.trust} />
     </button>
   )

@@ -1,110 +1,139 @@
 /** Runs the real desktop app on a private display and drives it through WebDriver. */
-import { spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
-const bin = resolve(process.env.ORCHARD_BIN ?? 'target/ui/debug')
-const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf'
+const bin = resolve(process.env.ORCHARD_BIN ?? "target/ui/debug");
+const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
 /** Rounded corners can differ by a few pixels between two paints of the same page. */
-const SPECKS = 16
+const SPECKS = 16;
 
 export async function until(what, attempt, limit = 15_000) {
-  const end = Date.now() + limit
-  let last
+  const end = Date.now() + limit;
+  let last;
   while (Date.now() < end) {
     try {
-      const value = await attempt()
-      if (value) return value
+      const value = await attempt();
+      if (value) return value;
     } catch (error) {
-      last = error
+      last = error;
     }
-    await sleep(50)
+    await sleep(50);
   }
-  throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ''}`)
+  throw new Error(
+    `timed out waiting for ${what}${last ? `: ${last.message}` : ""}`,
+  );
 }
 
 export class App {
-  #children = []
+  #children = [];
 
   /** `slot` keeps displays and ports apart so that scenes can run side by side. */
-  static async start({ slot, devices, size = [1180, 760], env = {}, files = {} }) {
-    const app = new App()
+  static async start({
+    slot,
+    devices,
+    size = [1180, 760],
+    env = {},
+    files = {},
+  }) {
+    const app = new App();
     try {
-      await app.#start(slot, devices, size, env, files)
+      await app.#start(slot, devices, size, env, files);
     } catch (error) {
-      await app.stop()
-      throw error
+      await app.stop();
+      throw error;
     }
-    return app
+    return app;
   }
 
   async #start(slot, devices, [width, height], env, files) {
-    this.home = await mkdtemp(join(tmpdir(), 'orchard-ui-'))
+    this.home = await mkdtemp(join(tmpdir(), "orchard-ui-"));
     for (const [path, text] of Object.entries(files)) {
-      await mkdir(dirname(join(this.home, path)), { recursive: true })
-      await writeFile(join(this.home, path), text)
+      await mkdir(dirname(join(this.home, path)), { recursive: true });
+      await writeFile(join(this.home, path), text);
     }
-    const display = `:${90 + slot}`
-    const [port, native] = [4500 + slot * 2, 4501 + slot * 2]
+    const display = `:${90 + slot}`;
+    const [port, native] = [4500 + slot * 2, 4501 + slot * 2];
     this.env = {
       ...process.env,
       HOME: this.home,
       XDG_RUNTIME_DIR: this.home,
-      XDG_DATA_HOME: join(this.home, 'data'),
-      XDG_CACHE_HOME: join(this.home, 'cache'),
+      XDG_DATA_HOME: join(this.home, "data"),
+      XDG_CACHE_HOME: join(this.home, "cache"),
       DISPLAY: display,
-      GDK_BACKEND: 'x11',
-      LIBGL_ALWAYS_SOFTWARE: '1',
-      NO_AT_BRIDGE: '1',
+      GDK_BACKEND: "x11",
+      LIBGL_ALWAYS_SOFTWARE: "1",
+      NO_AT_BRIDGE: "1",
       ...env,
-    }
-    delete this.env.WAYLAND_DISPLAY
-    this.#spawn('Xvfb', [display, '-screen', '0', `${width}x${height}x24`, '-nolisten', 'tcp'])
-    if (devices) await this.startService(devices)
-    this.#spawn('dbus-run-session', [
-      '--',
-      'tauri-driver',
-      '--port',
+    };
+    delete this.env.WAYLAND_DISPLAY;
+    this.#spawn("Xvfb", [
+      display,
+      "-screen",
+      "0",
+      `${width}x${height}x24`,
+      "-nolisten",
+      "tcp",
+    ]);
+    if (devices) await this.startService(devices);
+    this.#spawn("dbus-run-session", [
+      "--",
+      "tauri-driver",
+      "--port",
       String(port),
-      '--native-port',
+      "--native-port",
       String(native),
-    ])
-    this.base = `http://127.0.0.1:${port}`
-    await until('the driver', async () => (await fetch(`${this.base}/status`)).ok)
-    const session = await this.#request('POST', '/session', {
+    ]);
+    this.base = `http://127.0.0.1:${port}`;
+    await until(
+      "the driver",
+      async () => (await fetch(`${this.base}/status`)).ok,
+    );
+    const session = await this.#request("POST", "/session", {
       capabilities: {
-        alwaysMatch: { 'tauri:options': { application: join(bin, 'orchard-desktop') } },
+        alwaysMatch: {
+          "tauri:options": { application: join(bin, "orchard-desktop") },
+        },
       },
-    })
-    this.base += `/session/${session.sessionId}`
-    await this.#request('POST', '/window/rect', { x: 0, y: 0, width, height })
+    });
+    this.base += `/session/${session.sessionId}`;
+    await this.#request("POST", "/window/rect", { x: 0, y: 0, width, height });
   }
 
   async startService(devices) {
-    const script = join(this.home, 'devices.json')
-    await writeFile(script, JSON.stringify(devices))
-    this.service = this.#spawn(join(bin, 'orchardd'), ['--simulate', script])
-    await until('the service', () => this.cli('health').then((r) => r.code === 0))
+    const script = join(this.home, "devices.json");
+    const placed = devices.map((d) =>
+      d.media ? { ...d, media: join(this.home, d.media) } : d,
+    );
+    await writeFile(script, JSON.stringify(placed));
+    this.service = this.#spawn(join(bin, "orchardd"), ["--simulate", script]);
+    await until("the service", () =>
+      this.cli("health").then((r) => r.code === 0),
+    );
   }
 
   cli(...args) {
     return new Promise((done, fail) => {
-      const child = spawn(join(bin, 'orchard'), args, { env: this.env })
-      let out = ''
-      child.stdout.on('data', (chunk) => (out += chunk))
-      child.on('error', fail)
-      child.on('close', (code) => done({ code, out }))
-    })
+      const child = spawn(join(bin, "orchard"), args, { env: this.env });
+      let out = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.on("error", fail);
+      child.on("close", (code) => done({ code, out }));
+    });
   }
 
   #spawn(command, args) {
-    const child = spawn(command, args, { env: this.env, stdio: 'ignore', detached: true })
-    child.on('error', (error) => console.error(`${command}: ${error.message}`))
-    this.#children.push(child)
-    return child
+    const child = spawn(command, args, {
+      env: this.env,
+      stdio: "ignore",
+      detached: true,
+    });
+    child.on("error", (error) => console.error(`${command}: ${error.message}`));
+    this.#children.push(child);
+    return child;
   }
 
   async #request(method, path, body) {
@@ -112,25 +141,29 @@ export class App {
       method,
       signal: AbortSignal.timeout(30_000),
       ...(body && {
-        headers: { 'content-type': 'application/json' },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
-    })
-    const { value } = await response.json()
-    if (!response.ok) throw new Error(`${method} ${path}: ${value.error} ${value.message}`)
-    return value
+    });
+    const { value } = await response.json();
+    if (!response.ok)
+      throw new Error(`${method} ${path}: ${value.error} ${value.message}`);
+    return value;
   }
 
   run(script, ...args) {
-    return this.#request('POST', '/execute/sync', { script: `return ${script}`, args })
+    return this.#request("POST", "/execute/sync", {
+      script: `return ${script}`,
+      args,
+    });
   }
 
   text() {
-    return this.run('document.body.innerText')
+    return this.run("document.body.innerText");
   }
 
   sees(text) {
-    return until(`"${text}"`, async () => (await this.text()).includes(text))
+    return until(`"${text}"`, async () => (await this.text()).includes(text));
   }
 
   async click(name) {
@@ -140,16 +173,18 @@ export class App {
           [e.innerText?.trim(), e.ariaLabel, e.labels?.[0]?.innerText.trim()].includes(arguments[0]))`,
         name,
       ),
-    )
-    await this.#request('POST', `/element/${element[ELEMENT]}/click`, {})
+    );
+    await this.#request("POST", `/element/${element[ELEMENT]}/click`, {});
   }
 
   async press(...keys) {
     const actions = [
-      ...keys.map((value) => ({ type: 'keyDown', value })),
-      ...keys.toReversed().map((value) => ({ type: 'keyUp', value })),
-    ]
-    await this.#request('POST', '/actions', { actions: [{ type: 'key', id: 'keys', actions }] })
+      ...keys.map((value) => ({ type: "keyDown", value })),
+      ...keys.toReversed().map((value) => ({ type: "keyUp", value })),
+    ];
+    await this.#request("POST", "/actions", {
+      actions: [{ type: "key", id: "keys", actions }],
+    });
   }
 
   /** Text that is cut off without an ellipsis, or a page that scrolls sideways. */
@@ -158,50 +193,65 @@ export class App {
       .filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0)
       .filter((e) => { const s = getComputedStyle(e);
         return s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' })
-      .map((e) => e.tagName + '.' + e.className)`)
+      .map((e) => e.tagName + '.' + e.className)`);
   }
 
-  async shoot(name) {
-    const folder = resolve(process.env.ORCHARD_SHOTS ?? 'artifacts/screens')
-    await mkdir(folder, { recursive: true })
+  /** `moving` is for pages with progress on them, which never settle. */
+  async shoot(name, { moving = false } = {}) {
+    const folder = resolve(process.env.ORCHARD_SHOTS ?? "artifacts/screens");
+    await mkdir(folder, { recursive: true });
     // A busy machine paints late, so accept a picture only once it stops changing.
-    const image = await until('a settled picture', async () => {
-      await this.#request('POST', '/execute/async', {
-        script: 'requestAnimationFrame(() => requestAnimationFrame(arguments[0]))',
+    const image = await until("a settled picture", async () => {
+      await this.#request("POST", "/execute/async", {
+        script:
+          "requestAnimationFrame(() => requestAnimationFrame(arguments[0]))",
         args: [],
-      })
-      const before = await this.#request('GET', '/screenshot')
-      await sleep(250)
-      const after = await this.#request('GET', '/screenshot')
-      return (await this.#changed(before, after)) <= SPECKS && after
-    })
-    await writeFile(join(folder, `${name}.png`), Buffer.from(image, 'base64'))
+      });
+      const before = await this.#request("GET", "/screenshot");
+      await sleep(250);
+      const after = await this.#request("GET", "/screenshot");
+      return (
+        (moving || (await this.#changed(before, after)) <= SPECKS) && after
+      );
+    });
+    await writeFile(join(folder, `${name}.png`), Buffer.from(image, "base64"));
   }
 
   /** Counts the pixels that differ between two pictures. */
   async #changed(before, after) {
-    if (before === after) return 0
-    const files = [join(this.home, 'before.png'), join(this.home, 'after.png')]
-    await writeFile(files[0], Buffer.from(before, 'base64'))
-    await writeFile(files[1], Buffer.from(after, 'base64'))
-    const { stderr } = spawnSync('compare', ['-metric', 'AE', ...files, 'null:'])
-    const count = Number.parseFloat(stderr.toString())
-    if (Number.isNaN(count)) throw new Error(`could not compare pictures: ${stderr.toString()}`)
-    return count
+    if (before === after) return 0;
+    const files = [join(this.home, "before.png"), join(this.home, "after.png")];
+    await writeFile(files[0], Buffer.from(before, "base64"));
+    await writeFile(files[1], Buffer.from(after, "base64"));
+    const { stderr } = spawnSync("compare", [
+      "-metric",
+      "AE",
+      ...files,
+      "null:",
+    ]);
+    const count = Number.parseFloat(stderr.toString());
+    if (Number.isNaN(count))
+      throw new Error(`could not compare pictures: ${stderr.toString()}`);
+    return count;
   }
 
   async stop() {
-    if (this.base?.includes('/session/')) {
-      await fetch(this.base, { method: 'DELETE' }).catch(() => {})
+    if (this.base?.includes("/session/")) {
+      await fetch(this.base, { method: "DELETE" }).catch(() => {});
     }
     // Whole groups, because the driver and the app are grandchildren.
     for (const child of this.#children.reverse()) {
       try {
-        process.kill(-child.pid, 'SIGKILL')
+        process.kill(-child.pid, "SIGKILL");
       } catch {
         // Already gone.
       }
     }
-    await rm(this.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(this.home, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }

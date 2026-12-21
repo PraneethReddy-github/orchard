@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Health } from '../bindings/Health'
 import { duration } from '../format'
 import { t } from '../messages'
+import { CheckPanel } from './CheckPanel'
 import { call } from '../service'
 import type { SettingsState } from '../settings'
 
@@ -80,6 +81,7 @@ export function SettingsPage(props: {
           </fieldset>
         </>
       )}
+      <CheckPanel />
       {health && (
         <section>
           <h2>{t('settings.service')}</h2>

@@ -2,8 +2,8 @@ import { expect, test } from 'vitest'
 import { ago, bytes, duration } from './format'
 
 test('sizes use decimal units and handle the edges', () => {
-  expect(bytes(0, 'en')).toBe('0 byte')
-  expect(bytes(999, 'en')).toBe('999 byte')
+  expect(bytes(0, 'en')).toBe('0 bytes')
+  expect(bytes(999, 'en')).toBe('999 bytes')
   expect(bytes(256_000_000_000, 'en')).toBe('256 GB')
   expect(bytes(1_500_000, 'en')).toBe('1.5 MB')
 })

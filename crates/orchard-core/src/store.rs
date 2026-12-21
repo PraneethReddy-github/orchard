@@ -10,8 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::Facts;
 
+mod imports;
+
+pub use imports::{
+    ArchiveRecord, Failed, Item, ItemState, JobState, JobSummary, Library, Selection, WaitFor,
+};
+
 /// Append only. A released migration is never edited.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_devices.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_devices.sql"),
+    include_str!("../migrations/0002_imports.sql"),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -72,6 +81,7 @@ pub struct RememberedDevice {
     pub os_version: String,
     /// Unix milliseconds.
     pub last_seen: i64,
+    pub import_on_connect: bool,
 }
 
 pub struct Store {
@@ -157,7 +167,8 @@ impl Store {
 
     pub fn remembered(&self) -> Result<Vec<RememberedDevice>, StoreError> {
         let mut query = self.db.prepare(
-            "SELECT udid, name, model, os_version, last_seen FROM device ORDER BY last_seen DESC",
+            "SELECT udid, name, model, os_version, last_seen, import_on_connect
+             FROM device ORDER BY last_seen DESC",
         )?;
         let rows = query.query_map([], |r| {
             Ok(RememberedDevice {
@@ -166,14 +177,29 @@ impl Store {
                 model: r.get(2)?,
                 os_version: r.get(3)?,
                 last_seen: r.get(4)?,
+                import_on_connect: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Returns whether the device is known at all.
+    pub fn set_import_on_connect(&self, udid: &str, on: bool) -> Result<bool, StoreError> {
+        let count = self.db.execute(
+            "UPDATE device SET import_on_connect = ?2 WHERE udid = ?1",
+            params![udid, on],
+        )?;
+        Ok(count > 0)
+    }
+
     pub fn forget(&self, udid: &str) -> Result<(), StoreError> {
-        self.db
-            .execute("DELETE FROM device WHERE udid = ?1", [udid])?;
+        // What was saved stays known, because it describes the archives.
+        let tx = self.db.unchecked_transaction()?;
+        for table in ["scan", "source_file", "job"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE device = ?1"), [udid])?;
+        }
+        tx.execute("DELETE FROM device WHERE udid = ?1", [udid])?;
+        tx.commit()?;
         Ok(())
     }
 }

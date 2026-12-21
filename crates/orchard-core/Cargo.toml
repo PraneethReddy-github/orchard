@@ -6,6 +6,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+cap-std = "4"
+rustix = { version = "1", features = ["fs"] }
+sha2 = "0.10"
 async-trait.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

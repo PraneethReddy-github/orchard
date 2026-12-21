@@ -1,5 +1,7 @@
 //! Reaches real devices through the system's usbmuxd.
 
+mod media;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -16,9 +18,12 @@ use orchard_core::device::{
     Battery, BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, Trust, mask,
 };
 use orchard_core::product;
+use orchard_core::source::{Source, SourceError};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
+
+pub use media::DeviceMedia;
 
 const RECONNECT: Duration = Duration::from_secs(2);
 const PROBE: Duration = Duration::from_secs(15);
@@ -206,6 +211,10 @@ impl DeviceBus for UsbBus {
     async fn forget(&self, udid: &str) -> Result<(), DeviceError> {
         let (bus, udid) = (self.clone(), udid.to_owned());
         to_the_end(async move { bounded(PROBE, bus.unpair(&udid)).await }).await
+    }
+
+    async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(UsbBus::open_media(self, udid).await?))
     }
 }
 

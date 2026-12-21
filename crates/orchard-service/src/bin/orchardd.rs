@@ -1,5 +1,6 @@
 use std::os::unix::fs::MetadataExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
@@ -7,7 +8,8 @@ use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
 use orchard_service::hub::{Hub, Timing};
-use orchard_service::server::{self, InstanceLock};
+use orchard_service::importer::Importer;
+use orchard_service::server::{self, App, InstanceLock};
 use orchard_usb::UsbBus;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -21,8 +23,10 @@ struct Options {
     simulate: Option<std::path::PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Longest wait for copies to stop at a safe point.
+const FAREWELL: Duration = Duration::from_secs(10);
+
+fn main() -> anyhow::Result<()> {
     let options = Options::parse();
     tracing_subscriber::fmt()
         .json()
@@ -41,21 +45,37 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("already running");
         return Ok(());
     };
-    let store = Store::open(&paths.database())?;
-    let (bus, simulated) = select_bus(&options)?;
-    let hub = Hub::new(bus, store, Timing::default(), simulated)?;
-    let listener = server::bind(&paths.socket(), &lock)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run(&options, &paths, &lock));
+    runtime.shutdown_timeout(FAREWELL);
+    // Only now may another service take over the unfinished files.
+    drop(lock);
+    result
+}
+
+async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::Result<()> {
+    let store = Arc::new(Mutex::new(Store::open(&paths.database())?));
+    let (bus, simulated) = select_bus(options)?;
+    let hub = Hub::new(bus.clone(), store.clone(), Timing::default(), simulated)?;
+    let importer = Importer::new(hub.clone(), bus, store, paths.scratch())?;
+    let app = App {
+        hub: hub.clone(),
+        importer: importer.clone(),
+    };
+    let listener = server::bind(&paths.socket(), lock)?;
     let owner = std::fs::metadata(&paths.runtime)?.uid();
     tracing::info!(simulated, "service ready");
 
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
-        () = server::serve(listener, hub.clone(), owner) => {}
+        () = server::serve(listener, app, owner) => {}
+        () = importer.clone().run() => {}
         () = hub.run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     tracing::info!("service stopping");
+    importer.stop();
     std::fs::remove_file(paths.socket())?;
     Ok(())
 }
