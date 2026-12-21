@@ -55,6 +55,30 @@ pub struct Settings {
     /// Accent hue in degrees, 0 to 359.
     pub accent_hue: u16,
     pub clipboard: ClipboardSettings,
+    pub desktop: DesktopSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct DesktopSettings {
+    pub tray: bool,
+    pub notifications: bool,
+    /// Asks the desktop for global shortcuts.
+    pub shortcuts: bool,
+    /// Keep the service ready from login on.
+    pub start_with_session: bool,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            tray: true,
+            notifications: true,
+            shortcuts: false,
+            start_with_session: false,
+        }
+    }
 }
 
 /// Nothing on the clipboard is looked at unless `history` is on.
@@ -87,6 +111,7 @@ impl Default for Settings {
             theme: Theme::System,
             accent_hue: 335,
             clipboard: ClipboardSettings::default(),
+            desktop: DesktopSettings::default(),
         }
     }
 }

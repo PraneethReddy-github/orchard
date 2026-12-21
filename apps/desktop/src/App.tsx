@@ -8,7 +8,7 @@ import {
 import { useEffect, useState } from 'react'
 import type { ConnectedDevice } from './bindings/ConnectedDevice'
 import { t } from './messages'
-import { useService } from './service'
+import { useService, useWantedPage } from './service'
 import { useSettings } from './settings'
 import { ClipboardPage } from './ui/ClipboardPage'
 import { DevicePage } from './ui/DevicePage'
@@ -25,6 +25,9 @@ export function App() {
   const [page, setPage] = useState<Page>('device')
   const [photos, setPhotos] = useState(firstPhotos)
   const [chosen, setChosen] = useState<string>()
+  useWantedPage((wanted) => {
+    if (wanted === 'clipboard') setPage('clipboard')
+  })
   const { settings, error, save } = useSettings(service.state === 'connected')
 
   useEffect(() => {
@@ -118,6 +121,7 @@ export function App() {
         {page === 'settings' ? (
           <SettingsPage
             settings={settings}
+            desktop={snapshot.desktop}
             error={error}
             clipboard={snapshot.clipboard}
             onSave={save}

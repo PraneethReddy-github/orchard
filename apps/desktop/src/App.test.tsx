@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from './App'
@@ -16,6 +16,8 @@ interface Bridge {
   folder?: string | null
   answers?: Record<string, () => Promise<unknown>>
   emit?: (event: { payload: unknown }) => void
+  show?: (event: { payload: unknown }) => void
+  page?: string | null
 }
 
 const bridge = vi.hoisted((): Bridge => ({ first: null, calls: [] }))
@@ -23,6 +25,7 @@ const bridge = vi.hoisted((): Bridge => ({ first: null, calls: [] }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: { request: { method: string } }) => {
     if (command === 'current') return Promise.resolve(bridge.first)
+    if (command === 'wanted_page') return Promise.resolve(bridge.page)
     if (command === 'choose_folder') return Promise.resolve(bridge.folder)
     bridge.calls.push(args?.request)
     const answer = bridge.answers?.[args?.request.method ?? '']
@@ -34,6 +37,12 @@ vi.mock('@tauri-apps/api/core', () => ({
           theme: 'light',
           accent_hue: 335,
           clipboard: { history: false, persist: false, days: 7, items: 200 },
+          desktop: {
+            tray: true,
+            notifications: true,
+            shortcuts: false,
+            start_with_session: false,
+          },
         },
       })
     }
@@ -41,8 +50,9 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }))
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: (_: string, handler: (event: { payload: unknown }) => void) => {
-    bridge.emit = handler
+  listen: (name: string, handler: (event: { payload: unknown }) => void) => {
+    if (name === 'page') bridge.show = handler
+    else bridge.emit = handler
     return Promise.resolve(() => undefined)
   },
 }))
@@ -50,6 +60,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 beforeEach(() => {
   bridge.calls = []
   bridge.answers = {}
+  bridge.page = null
   // jsdom has no modal dialogs.
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true
@@ -109,6 +120,7 @@ function importing(imports: Imports, ...devices: ConnectedDevice[]): Service {
       storage: 'memory',
       revision: 0,
     },
+    desktop: { no_tray: true, no_shortcuts: false, no_notifications: false },
   }
   return { state: 'connected', snapshot }
 }
@@ -346,4 +358,29 @@ test('a finished import with failures explains them and retries only those', asy
   expect(await screen.findByText('the drive returned different data')).toBeTruthy()
   await userEvent.click(screen.getByRole('button', { name: 'Try these again' }))
   expect(bridge.calls).toContainEqual({ method: 'retry_failed', params: { job: 7 } })
+})
+
+test('the tray and a shortcut open the clipboard, at the start and later', async () => {
+  bridge.first = connected()
+  bridge.page = 'clipboard'
+  render(<App />)
+  const tab = await screen.findByRole('button', { name: 'Clipboard' })
+  await waitFor(() => {
+    expect(tab.getAttribute('aria-current')).toBe('true')
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  expect(tab.getAttribute('aria-current')).toBe('false')
+  act(() => bridge.show?.({ payload: 'clipboard' }))
+  expect(tab.getAttribute('aria-current')).toBe('true')
+})
+
+test('a missing part of the desktop is only mentioned while it is wanted', async () => {
+  bridge.first = connected()
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings' }))
+  expect(await screen.findByText(/no place for such icons/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Show an icon in the panel' }))
+  expect(screen.queryByText(/no place for such icons/)).toBeNull()
+  const saved = bridge.calls.at(-1) as { params: { settings: { desktop: unknown } } }
+  expect(saved.params.settings.desktop).toMatchObject({ tray: false, notifications: true })
 })

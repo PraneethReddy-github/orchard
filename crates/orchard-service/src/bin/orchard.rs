@@ -412,7 +412,7 @@ async fn control(
 
 async fn snapshot(client: &mut Client) -> anyhow::Result<Snapshot> {
     match client.call(Request::Snapshot).await? {
-        Reply::Snapshot(snapshot) => Ok(snapshot),
+        Reply::Snapshot(snapshot) => Ok(*snapshot),
         _ => anyhow::bail!(UNEXPECTED),
     }
 }

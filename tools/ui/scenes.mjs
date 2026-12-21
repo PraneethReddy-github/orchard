@@ -275,6 +275,17 @@ const scenes = {
     await app.shoot("photos-selected-720-light");
   },
 
+  async desktop({ start }) {
+    const app = await start({ devices: [phone], size: small });
+    await app.click("Settings");
+    await app.click("Keyboard shortcuts that work in every program");
+    // Nothing of a desktop runs here, and the page says so instead of pretending.
+    await app.sees("no place for such icons");
+    await app.sees("does not offer this to programs");
+    await app.click("Start in the background when I log in");
+    await app.shoot("settings-desktop-1366-light");
+  },
+
   async clipboard({ start }) {
     const app = await start({ devices: [phone], size: small });
     await app.click("Clipboard");

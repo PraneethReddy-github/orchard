@@ -88,7 +88,7 @@ impl Updates {
     pub async fn next(&mut self) -> Result<Snapshot, ClientError> {
         loop {
             if let ServerLine::Event { snapshot } = self.0.receive().await? {
-                return Ok(snapshot);
+                return Ok(*snapshot);
             }
         }
     }

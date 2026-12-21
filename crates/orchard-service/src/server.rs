@@ -3,7 +3,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
+use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
 use crate::gallery::Gallery;
 use crate::hub::Hub;
@@ -38,6 +39,8 @@ pub struct App {
     pub importer: Arc<Importer>,
     pub gallery: Arc<Gallery>,
     pub pasteboard: Arc<Pasteboard>,
+    /// Where the desktop looks for programs to start with the session.
+    pub autostart: PathBuf,
 }
 
 /// Held for the life of the service so a second instance cannot start.
@@ -150,7 +153,7 @@ async fn converse(stream: UnixStream, app: App) -> Result<(), LinesCodecError> {
                     return Ok(());
                 }
                 let snapshot = updates.borrow_and_update().clone();
-                send(&mut lines, &ServerLine::Event { snapshot }).await?;
+                send(&mut lines, &ServerLine::Event { snapshot: Box::new(snapshot) }).await?;
             }
             // Subscribers may stay silent. Anyone else would only occupy a place.
             () = tokio::time::sleep(IDLE), if !subscribed && running.is_empty() => return Ok(()),
@@ -228,7 +231,7 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
     } = app;
     match request {
         Request::Health => Ok(Reply::Health(hub.health())),
-        Request::Snapshot => Ok(Reply::Snapshot(hub.snapshot())),
+        Request::Snapshot => Ok(Reply::Snapshot(Box::new(hub.snapshot()))),
         Request::Refresh => {
             hub.refresh();
             Ok(Reply::Done)
@@ -301,8 +304,23 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::Pieces { udid, key } => gallery.pieces(&udid, &key).map(Reply::Pieces),
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {
-            app.hub.save_settings(&settings)?;
-            pasteboard.configure().map(|()| Reply::Done)
+            // First, so that a failure leaves the setting as it was.
+            let was_on = app.hub.settings()?.desktop.start_with_session;
+            let is_on = settings.desktop.start_with_session;
+            if is_on != was_on {
+                start_with_session(&app.autostart, is_on).map_err(|error| Failure {
+                    code: ErrorCode::Internal,
+                    message: format!("The start with the session could not be changed: {error}."),
+                })?;
+            }
+            if let Err(failure) = app.hub.save_settings(&settings) {
+                if is_on != was_on {
+                    let _ = start_with_session(&app.autostart, was_on);
+                }
+                return Err(failure);
+            }
+            pasteboard.configure()?;
+            Ok(Reply::Done)
         }
         Request::Scan { udid } => importer.rescan(&udid).map(|()| Reply::Done),
         Request::AddArchive { path } => importer.add_archive(&path).map(Reply::Archive),

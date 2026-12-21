@@ -161,7 +161,7 @@ pub enum Reply {
         version: String,
     },
     Health(Health),
-    Snapshot(Snapshot),
+    Snapshot(Box<Snapshot>),
     Settings(Settings),
     Trust(Trust),
     Archive(ArchiveRecord),
@@ -241,7 +241,7 @@ pub struct Check {
 pub enum ServerLine {
     Ok { id: u64, reply: Reply },
     Error { id: u64, error: Failure },
-    Event { snapshot: Snapshot },
+    Event { snapshot: Box<Snapshot> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,6 +275,16 @@ pub struct Snapshot {
     pub remembered: Vec<RememberedDevice>,
     pub imports: Imports,
     pub clipboard: ClipboardState,
+    pub desktop: DesktopState,
+}
+
+/// What the desktop does not offer although it is wanted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct DesktopState {
+    pub no_tray: bool,
+    pub no_shortcuts: bool,
+    pub no_notifications: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

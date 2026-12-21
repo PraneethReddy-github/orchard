@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wanted-page"
+description = "Enables the wanted_page command without any pre-configured scope."
+commands.allow = ["wanted_page"]
+
+[[permission]]
+identifier = "deny-wanted-page"
+description = "Denies the wanted_page command without any pre-configured scope."
+commands.deny = ["wanted_page"]

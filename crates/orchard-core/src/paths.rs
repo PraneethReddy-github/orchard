@@ -12,6 +12,8 @@ pub struct Paths {
     pub data: PathBuf,
     pub cache: PathBuf,
     pub runtime: PathBuf,
+    /// Entries here are started with the session.
+    pub autostart: PathBuf,
 }
 
 impl Paths {
@@ -35,6 +37,9 @@ impl Paths {
                 .unwrap_or_else(|| home.join(".cache"))
                 .join(SLUG),
             runtime: runtime.join(SLUG),
+            autostart: absolute("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| home.join(".config"))
+                .join("autostart"),
         })
     }
 
@@ -43,6 +48,7 @@ impl Paths {
             data: root.join("data"),
             cache: root.join("cache"),
             runtime: root.join("run"),
+            autostart: root.join("autostart"),
         }
     }
 

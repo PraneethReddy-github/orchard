@@ -50,6 +50,7 @@ const snapshot: Snapshot = {
     storage: 'memory',
     revision: 0,
   },
+  desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
   imports: {
     archives: [{ id: 'archive', path: '/archive' }],
     reachable: true,

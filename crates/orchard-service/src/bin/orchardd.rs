@@ -7,6 +7,7 @@ use clap::Parser;
 use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
+use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -76,17 +77,22 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         importer: importer.clone(),
         gallery,
         pasteboard: pasteboard.clone(),
+        autostart: paths.autostart.clone(),
     };
     let listener = server::bind(&paths.socket(), lock)?;
     let owner = std::fs::metadata(&paths.runtime)?.uid();
+    if let Err(error) = refresh_session_entry(&paths.autostart) {
+        tracing::warn!(%error, "the entry that starts this service with the session is out of date");
+    }
     tracing::info!(simulated, "service ready");
 
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         () = server::serve(listener, app, owner) => {}
         () = importer.clone().run() => {}
-        () = hub.run() => {}
-        () = pasteboard.run() => {}
+        () = hub.clone().run() => {}
+        () = pasteboard.clone().run() => {}
+        () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }

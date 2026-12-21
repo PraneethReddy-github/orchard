@@ -70,6 +70,7 @@ impl Fixture {
             importer,
             gallery,
             pasteboard,
+            autostart: dir.path().join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))
             .unwrap()

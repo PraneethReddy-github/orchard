@@ -41,6 +41,18 @@ const en = {
   'clips.pin': 'Pin',
   'clips.remove': 'Remove',
   'clips.paste': 'Paste text here to keep it',
+  'settings.desktop': 'On the desktop',
+  'settings.desktop.tray': 'Show an icon in the panel',
+  'settings.desktop.tray.missing':
+    'Your desktop has no place for such icons. On GNOME, an extension for app indicators adds one.',
+  'settings.desktop.notifications': 'Tell me when an import ends or waits for me',
+  'settings.desktop.notifications.missing': 'The last notification could not be shown.',
+  'settings.desktop.shortcuts': 'Keyboard shortcuts that work in every program',
+  'settings.desktop.shortcuts.missing':
+    'Your desktop does not offer this to programs, or the request was declined.',
+  'settings.desktop.shortcuts.help':
+    'One shows the clipboard history, the other switches private mode. Your desktop asks once and lets you change the keys.',
+  'settings.desktop.start_with_session': 'Start in the background when I log in',
   'settings.clipboard': 'Clipboard history',
   'settings.clipboard.on': 'Keep what I copy',
   'settings.clipboard.persist': 'Also after a restart',

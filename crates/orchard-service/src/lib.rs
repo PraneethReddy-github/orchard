@@ -1,6 +1,7 @@
 //! The per-user service, plus the client the CLI and desktop app share.
 
 pub mod client;
+pub mod desktop;
 pub mod diagnose;
 pub mod gallery;
 pub mod hub;

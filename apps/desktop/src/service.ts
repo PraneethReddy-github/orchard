@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Failure } from './bindings/Failure'
 import type { Reply } from './bindings/Reply'
 import type { Request } from './bindings/Request'
@@ -23,6 +23,29 @@ export function chooseFolder(): Promise<string | null> {
 /** Opens a saved original in another program, or shows it in the file manager. */
 export function openSaved(archive: string, path: string, reveal: boolean): Promise<null> {
   return invoke<null>('open_saved', { archive, path, reveal })
+}
+
+/** Reports the page that a shortcut or the tray asks for, also the one this window was started with. */
+export function useWantedPage(show: (page: string) => void) {
+  const latest = useRef(show)
+  useEffect(() => {
+    latest.current = show
+  })
+  useEffect(() => {
+    const stop = listen<string>('page', (event) => {
+      latest.current(event.payload)
+    })
+    void stop
+      .then(() => invoke<string | null>('wanted_page'))
+      .then((page) => {
+        if (page) latest.current(page)
+      })
+    return () => {
+      void stop.then((unlisten) => {
+        unlisten()
+      })
+    }
+  }, [])
 }
 
 /** Commands reject with a Failure, but the bridge itself can throw anything. */

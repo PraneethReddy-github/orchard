@@ -1,6 +1,9 @@
+import { WarningIcon } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import type { ClipboardSettings } from '../bindings/ClipboardSettings'
 import type { ClipboardState } from '../bindings/ClipboardState'
+import type { DesktopSettings } from '../bindings/DesktopSettings'
+import type { DesktopState } from '../bindings/DesktopState'
 import type { Health } from '../bindings/Health'
 import { count, duration } from '../format'
 import { t } from '../messages'
@@ -20,6 +23,7 @@ const accents = [
 
 export function SettingsPage(props: {
   settings: SettingsState['settings']
+  desktop: DesktopState
   error: SettingsState['error']
   clipboard: ClipboardState
   onSave: SettingsState['save']
@@ -82,6 +86,13 @@ export function SettingsPage(props: {
               ))}
             </div>
           </fieldset>
+          <DesktopFields
+            settings={settings.desktop}
+            state={props.desktop}
+            onSave={(desktop) => {
+              onSave({ ...settings, desktop })
+            }}
+          />
           <ClipboardFields
             clipboard={settings.clipboard}
             state={props.clipboard}
@@ -104,6 +115,48 @@ export function SettingsPage(props: {
         </section>
       )}
     </div>
+  )
+}
+
+function DesktopFields(props: {
+  settings: DesktopSettings
+  state: DesktopState
+  onSave: (settings: DesktopSettings) => void
+}) {
+  const { settings, state, onSave } = props
+  const parts = [
+    ['tray', state.no_tray],
+    ['notifications', state.no_notifications],
+    ['shortcuts', state.no_shortcuts],
+    ['start_with_session', false],
+  ] as const
+  return (
+    <fieldset className="stacked">
+      <legend>{t('settings.desktop')}</legend>
+      {parts.map(([part, isMissing]) => (
+        <div key={part}>
+          <label>
+            <input
+              type="checkbox"
+              checked={settings[part]}
+              onChange={(event) => {
+                onSave({ ...settings, [part]: event.target.checked })
+              }}
+            />
+            {t(`settings.desktop.${part}`)}
+          </label>
+          {settings[part] && isMissing && (
+            <p className="caution" role="status">
+              <WarningIcon aria-hidden />
+              {t(`settings.desktop.${part}.missing`)}
+            </p>
+          )}
+          {part === 'shortcuts' && settings.shortcuts && !isMissing && (
+            <p className="quiet">{t('settings.desktop.shortcuts.help')}</p>
+          )}
+        </div>
+      ))}
+    </fieldset>
   )
 }
 

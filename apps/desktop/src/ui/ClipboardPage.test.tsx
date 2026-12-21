@@ -51,6 +51,7 @@ const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
   clipboard: { history: true, persist: false, days: 7, items: 200 },
+  desktop: { tray: true, notifications: true, shortcuts: false, start_with_session: false },
 }
 const state: ClipboardState = {
   access: { state: 'full' },

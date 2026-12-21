@@ -58,6 +58,7 @@ impl Service {
             importer: importer.clone(),
             gallery,
             pasteboard,
+            autostart: dir.join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();
         let socket = dir.join("sock");

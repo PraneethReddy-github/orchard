@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Semaphore;
 
+const PAGE_EVENT: &str = "page";
 const SERVICE_EVENT: &str = "service";
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_FAILED: Duration = Duration::from_secs(10);
@@ -35,6 +36,24 @@ enum Service {
 }
 
 struct Latest(Mutex<Service>);
+
+/// The page asked for on the command line, until the window has shown it.
+struct Wanted(Mutex<Option<String>>);
+
+/// Understands `--page clipboard`.
+fn page_in(arguments: &[String]) -> Option<String> {
+    let at = arguments.iter().position(|a| a == "--page")?;
+    arguments.get(at + 1).cloned()
+}
+
+#[tauri::command]
+fn wanted_page(wanted: State<'_, Wanted>) -> Option<String> {
+    wanted
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
 
 /// Closes the gap between the window loading and its first event.
 #[tauri::command]
@@ -258,7 +277,10 @@ fn main() {
         std::process::exit(1);
     });
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            if let Some(page) = page_in(&arguments) {
+                let _ = app.emit(PAGE_EVENT, page);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
@@ -285,11 +307,15 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Latest(Mutex::new(Service::Connecting)))
         .manage(paths.clone())
+        .manage(Wanted(Mutex::new(page_in(
+            &std::env::args().collect::<Vec<_>>(),
+        ))))
         .invoke_handler(tauri::generate_handler![
             call,
             current,
             choose_folder,
-            open_saved
+            open_saved,
+            wanted_page
         ])
         .setup(move |app| {
             tauri::async_runtime::spawn(follow(app.handle().clone(), paths));

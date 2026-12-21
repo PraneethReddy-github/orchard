@@ -7,9 +7,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust, mask};
 use orchard_core::product;
 use orchard_core::protocol::{
-    Bus, ClipboardState, ConnectedDevice, ErrorCode, Failure, Health, Imports, Snapshot,
+    Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, Failure, Health, Imports,
+    Snapshot,
 };
-use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
+use orchard_core::store::{DesktopSettings, RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -67,6 +68,7 @@ struct State {
     sessions: BTreeMap<String, Session>,
     imports: Imports,
     clipboard: ClipboardState,
+    desktop: DesktopState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -80,6 +82,7 @@ pub struct Hub {
     store: Arc<Mutex<Store>>,
     state: Mutex<State>,
     published: watch::Sender<Snapshot>,
+    desktop: watch::Sender<DesktopSettings>,
 }
 
 impl Hub {
@@ -89,7 +92,10 @@ impl Hub {
         timing: Timing,
         simulated: bool,
     ) -> Result<Arc<Self>, StoreError> {
-        let remembered = lock(&store).remembered()?;
+        let (remembered, desktop) = {
+            let store = lock(&store);
+            (store.remembered()?, stored_settings(&store).desktop)
+        };
         let first = Snapshot {
             revision: 0,
             simulated,
@@ -98,6 +104,7 @@ impl Hub {
             remembered: remembered.clone(),
             imports: Imports::default(),
             clipboard: ClipboardState::default(),
+            desktop: DesktopState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -110,10 +117,12 @@ impl Hub {
                 sessions: BTreeMap::new(),
                 imports: Imports::default(),
                 clipboard: ClipboardState::default(),
+                desktop: DesktopState::default(),
                 remembered,
                 next_generation: 0,
             }),
             published: watch::channel(first).0,
+            desktop: watch::channel(desktop).0,
         }))
     }
 
@@ -134,13 +143,19 @@ impl Hub {
         self.publish(&state);
     }
 
-    /// For changes to remembered devices that were made directly in the store.
+    pub fn set_desktop(&self, change: impl FnOnce(&mut DesktopState)) {
+        let mut state = self.lock();
+        change(&mut state.desktop);
+        self.publish(&state);
+    }
+
     pub fn set_clipboard(&self, clipboard: ClipboardState) {
         let mut state = self.lock();
         state.clipboard = clipboard;
         self.publish(&state);
     }
 
+    /// For changes to remembered devices that were made directly in the store.
     pub fn reload_remembered(&self) {
         let mut state = self.lock();
         self.reload(&mut state);
@@ -174,7 +189,7 @@ impl Hub {
     }
 
     pub fn settings(&self) -> Result<Settings, Failure> {
-        lock(&self.store).settings().map_err(storage)
+        Ok(stored_settings(&lock(&self.store)))
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<(), Failure> {
@@ -182,7 +197,16 @@ impl Hub {
             code: ErrorCode::BadRequest,
             message: message.into(),
         })?;
-        lock(&self.store).save_settings(settings).map_err(storage)
+        let store = lock(&self.store);
+        store.save_settings(settings).map_err(storage)?;
+        // Still locked, so that two saves reach the desktop in the order they were stored.
+        self.desktop.send_replace(settings.desktop.clone());
+        drop(store);
+        Ok(())
+    }
+
+    pub fn desktop_settings(&self) -> watch::Receiver<DesktopSettings> {
+        self.desktop.subscribe()
     }
 
     pub fn refresh(&self) {
@@ -471,6 +495,7 @@ impl Hub {
                 remembered: state.remembered.clone(),
                 imports: state.imports.clone(),
                 clipboard: state.clipboard.clone(),
+                desktop: state.desktop,
             };
             if *current == next {
                 return false;
@@ -491,6 +516,15 @@ pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A row that cannot be read does not stop the service. It is left as it is until the
+/// person saves their settings.
+pub(crate) fn stored_settings(store: &Store) -> Settings {
+    store.settings().unwrap_or_else(|error| {
+        tracing::error!(%error, "the settings cannot be read, the defaults are used");
+        Settings::default()
+    })
 }
 
 pub(crate) fn now() -> i64 {
@@ -527,4 +561,61 @@ fn failure(error: &DeviceError) -> Failure {
         ),
     };
     Failure { code, message }
+}
+
+#[cfg(all(test, feature = "simulation"))]
+mod tests {
+    use super::*;
+    use crate::simulation::SimulatedBus;
+
+    fn hub(store: &Arc<Mutex<Store>>) -> Arc<Hub> {
+        Hub::new(
+            Arc::new(SimulatedBus::default()),
+            store.clone(),
+            Timing::default(),
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_unreadable_row_gives_the_defaults_and_stays_until_the_person_saves() {
+        let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));
+        lock(&store).set_value("app", &"nonsense").unwrap();
+        let hub = hub(&store);
+        assert_eq!(hub.settings().unwrap(), Settings::default());
+        assert_eq!(*hub.desktop_settings().borrow(), DesktopSettings::default());
+        assert!(lock(&store).settings().is_err());
+        let wanted = Settings {
+            accent_hue: 10,
+            ..Settings::default()
+        };
+        hub.save_settings(&wanted).unwrap();
+        assert_eq!(lock(&store).settings().unwrap(), wanted);
+    }
+
+    #[test]
+    fn saves_that_race_end_with_the_same_settings_in_the_store_and_on_the_desktop() {
+        let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));
+        let hub = hub(&store);
+        for _ in 0..30 {
+            let saves: Vec<_> = (0..8_u8)
+                .map(|n| {
+                    let hub = hub.clone();
+                    std::thread::spawn(move || {
+                        let mut settings = Settings::default();
+                        settings.desktop.tray = n & 1 != 0;
+                        settings.desktop.notifications = n & 2 != 0;
+                        settings.desktop.shortcuts = n & 4 != 0;
+                        hub.save_settings(&settings).unwrap();
+                    })
+                })
+                .collect();
+            for save in saves {
+                save.join().unwrap();
+            }
+            let stored = lock(&store).settings().unwrap().desktop;
+            assert_eq!(stored, *hub.desktop_settings().borrow());
+        }
+    }
 }

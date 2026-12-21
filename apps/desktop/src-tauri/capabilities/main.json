@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "The main window may talk to the Orchard service and listen for its updates.",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-call", "allow-current", "allow-choose-folder", "allow-open-saved"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-call", "allow-current", "allow-choose-folder", "allow-open-saved", "allow-wanted-page"]
 }

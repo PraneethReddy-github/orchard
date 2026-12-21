@@ -14,7 +14,7 @@ use orchard_core::protocol::{
 use orchard_core::store::{ClipboardSettings, Store, StoreError};
 use tokio::sync::{Notify, mpsc};
 
-use crate::hub::{Hub, lock, now, storage};
+use crate::hub::{Hub, lock, now, storage, stored_settings};
 
 /// More than this is not kept. Everything larger is better sent as a file.
 const LIMIT: usize = 16 * 1024 * 1024;
@@ -63,7 +63,10 @@ impl Pasteboard {
     ) -> Result<Arc<Self>, StoreError> {
         let (settings, private) = {
             let store = lock(&store);
-            (store.settings()?.clipboard, store.value(PRIVATE)?.flatten())
+            (
+                stored_settings(&store).clipboard,
+                store.value(PRIVATE)?.flatten(),
+            )
         };
         let kept = settings.persist.then(|| Clips::open(&file));
         let (clips, storage) = match kept {

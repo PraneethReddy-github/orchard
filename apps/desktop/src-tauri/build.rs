@@ -6,6 +6,7 @@ fn main() {
             "current",
             "choose_folder",
             "open_saved",
+            "wanted_page",
         ]),
     ))
     .expect("the desktop app configuration is not valid");

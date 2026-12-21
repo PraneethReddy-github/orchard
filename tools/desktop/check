@@ -1,0 +1,7 @@
+#!/bin/sh
+# Tests the tray, notifications and shortcuts on a private message bus in the container.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+exec "$root/tools/dev/run" dbus-run-session -- cargo test --quiet -j4 \
+  --target-dir target/test -p orchard-service --features orchard-service/simulation \
+  --test desktop -- --ignored
