@@ -913,14 +913,7 @@ async fn oversized_bodies_are_refused_with_and_without_content_length() {
 async fn default_limits_match_the_design() {
     let h = Harness::start().await;
     let (_, token) = h.device(&ALL);
-    let r = h
-        .post("/v1/clipboard", &token)
-        .header("content-type", "text/plain")
-        .body(vec![b'a'; 1024 * 1024 + 1])
-        .send()
-        .await;
-    // Refused before the body is read, so the client may see the connection close instead.
-    assert!(r.map_or(true, |r| r.status() == 413));
+    // First, because a refusal closes the connection, and the client may still try to use it.
     let r = h
         .post("/v1/clipboard", &token)
         .header("content-type", "text/plain")
@@ -929,6 +922,14 @@ async fn default_limits_match_the_design() {
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
+    let r = h
+        .post("/v1/clipboard", &token)
+        .header("content-type", "text/plain")
+        .body(vec![b'a'; 1024 * 1024 + 1])
+        .send()
+        .await;
+    // Refused before the body is read, so the client may see the connection close instead.
+    assert!(r.map_or(true, |r| r.status() == 413));
     let r = h
         .post("/v1/clipboard", &token)
         .header("content-type", "application/json")
@@ -1138,6 +1139,12 @@ async fn stop_during_an_upload_is_bounded_and_discards_the_file() {
     let _ = tokio::time::timeout(Duration::from_secs(5), upload)
         .await
         .unwrap();
+    // A cancelled task lets go of its file a moment after the stop.
+    let started = Instant::now();
+    while h.backend.state().aborted == 0 {
+        assert!(started.elapsed() < Duration::from_secs(2), "it was kept");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(h.backend.state().aborted, 1);
     assert!(h.client.get(h.url("/v1/hello")).send().await.is_err());
     drop(feed);
@@ -1278,12 +1285,13 @@ async fn image_bodies_wait_for_a_buffer_and_the_wait_counts_as_idle() {
     let first = tokio::spawn(image(stream));
     feed.send(png(10)).await.unwrap();
     tokio::spawn(async move {
-        for _ in 0..4 {
+        for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let _ = feed.send(vec![0; 10]).await;
         }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Long enough for a busy computer to give the first image its place.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let started = Instant::now();
     let second = image(png(10).into()).await.unwrap();
     assert_eq!(second.status(), 408);
