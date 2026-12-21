@@ -1,4 +1,4 @@
-import { DeviceMobileIcon, DeviceTabletIcon, GearSixIcon } from '@phosphor-icons/react'
+import { DeviceMobileIcon, DeviceTabletIcon, GearSixIcon, ImagesIcon } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import type { ConnectedDevice } from './bindings/ConnectedDevice'
 import { t } from './messages'
@@ -6,15 +6,17 @@ import { useService } from './service'
 import { useSettings } from './settings'
 import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
+import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
 import { TransferStrip } from './ui/TransferStrip'
 import { TrustBadge } from './ui/TrustBadge'
 
-type Page = 'device' | 'settings'
+type Page = 'device' | 'photos' | 'settings'
 
 export function App() {
   const service = useService()
   const [page, setPage] = useState<Page>('device')
+  const [photos, setPhotos] = useState(firstPhotos)
   const [chosen, setChosen] = useState<string>()
   const { settings, error, save } = useSettings(service.state === 'connected')
 
@@ -48,8 +50,29 @@ export function App() {
   return (
     <>
       <header>
-        <nav className="shelf" aria-label={t('nav.devices')}>
-          {snapshot.connected.length === 0 && <span className="quiet">{t('nav.none')}</span>}
+        <nav className="shelf" aria-label={t('nav.main')}>
+          <button
+            className="tab"
+            aria-current={page === 'photos'}
+            onClick={() => {
+              setPage('photos')
+            }}
+          >
+            <ImagesIcon aria-hidden size={22} />
+            {t('nav.photos')}
+          </button>
+          {snapshot.connected.length === 0 && (
+            <button
+              className="tab"
+              aria-current={page === 'device'}
+              onClick={() => {
+                setPage('device')
+              }}
+            >
+              <DeviceMobileIcon aria-hidden size={22} />
+              {t('nav.none')}
+            </button>
+          )}
           {snapshot.connected.map((d) => (
             <DeviceTab
               key={d.udid}
@@ -63,35 +86,39 @@ export function App() {
           ))}
         </nav>
         {snapshot.simulated && <strong className="simulated">{t('simulated')}</strong>}
-        <nav aria-label={t('nav.main')}>
-          {page === 'settings' ? (
-            <button
-              className="plain"
-              onClick={() => {
-                setPage('device')
-              }}
-            >
-              <DeviceMobileIcon aria-hidden />
-              {t('nav.device')}
-            </button>
-          ) : (
-            <button
-              className="plain"
-              onClick={() => {
-                setPage('settings')
-              }}
-            >
-              <GearSixIcon aria-hidden />
-              {t('nav.settings')}
-            </button>
-          )}
-        </nav>
+        <button
+          className="tab"
+          aria-current={page === 'settings'}
+          onClick={() => {
+            setPage('settings')
+          }}
+        >
+          <GearSixIcon aria-hidden size={22} />
+          {t('nav.settings')}
+        </button>
       </header>
       <main>
         {page === 'settings' ? (
           <SettingsPage settings={settings} error={error} onSave={save} />
+        ) : page === 'photos' ? (
+          <PhotosPage
+            snapshot={snapshot}
+            state={photos}
+            onChange={(change) => {
+              setPhotos((before) => ({ ...before, ...change }))
+            }}
+          />
         ) : device ? (
-          <DevicePage key={device.udid} device={device} snapshot={snapshot} />
+          <DevicePage
+            key={device.udid}
+            device={device}
+            snapshot={snapshot}
+            onBrowse={() => {
+              const filter = { ...firstPhotos.filter, device: device.udid }
+              setPhotos((before) => ({ ...firstPhotos, size: before.size, filter }))
+              setPage('photos')
+            }}
+          />
         ) : (
           <EmptyPage bus={snapshot.bus} remembered={snapshot.remembered} />
         )}

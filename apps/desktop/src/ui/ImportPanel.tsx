@@ -13,7 +13,13 @@ import { t } from '../messages'
 import { call, chooseFolder, failureText } from '../service'
 
 /** What a device holds, what is new, and the one button that saves it. */
-export function ImportPanel({ udid, snapshot }: { udid: string; snapshot: Snapshot }) {
+export function ImportPanel(props: {
+  udid: string
+  snapshot: Snapshot
+  /** Shows the photos of this device. */
+  onBrowse: () => void
+}) {
+  const { udid, snapshot } = props
   const { imports } = snapshot
   const automatic = snapshot.remembered.find((d) => d.udid === udid)?.import_on_connect
   const media = imports.media[udid]
@@ -122,6 +128,9 @@ export function ImportPanel({ udid, snapshot }: { udid: string; snapshot: Snapsh
           <button className="primary" disabled={busy} onClick={() => void attempt(pick)}>
             {t('import.folder')}
           </button>
+        )}
+        {library && library.files > 0 && (
+          <button onClick={props.onBrowse}>{t('media.browse')}</button>
         )}
         <button
           disabled={busy || reading}

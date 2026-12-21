@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::copy::OnConflict;
 use crate::device::{Facts, Link, Trust};
 use crate::store::{
@@ -73,6 +74,34 @@ pub enum Request {
     Failures {
         job: i64,
     },
+    /// The outline of everything that matches.
+    Browse {
+        filter: Filter,
+    },
+    /// Part of a view. At most 500 items are returned.
+    Assets {
+        filter: Filter,
+        offset: usize,
+        limit: usize,
+    },
+    Pieces {
+        udid: String,
+        key: String,
+    },
+    /// Makes a picture for the screen and answers where it is.
+    Picture {
+        udid: String,
+        key: String,
+        size: PictureSize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum PictureSize {
+    Small,
+    Large,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,7 +116,10 @@ pub struct Call {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
-    Hello { protocol: u32, version: String },
+    Hello {
+        protocol: u32,
+        version: String,
+    },
     Health(Health),
     Snapshot(Snapshot),
     Settings(Settings),
@@ -96,6 +128,16 @@ pub enum Reply {
     Import(Started),
     Failures(Vec<Failed>),
     Diagnosis(Vec<Check>),
+    Outline(Outline),
+    Assets {
+        revision: u64,
+        assets: Vec<Asset>,
+    },
+    Pieces(Vec<Piece>),
+    /// A JPEG file in the private cache.
+    Picture {
+        path: String,
+    },
     Done,
 }
 
@@ -109,6 +151,7 @@ pub enum ErrorCode {
     UnknownImport,
     UnknownArchive,
     NotScanned,
+    NoPicture,
     ArchiveUnavailable,
     DeviceGone,
     DeviceTimeout,
@@ -213,6 +256,8 @@ pub struct Imports {
     /// Keyed by device identifier.
     pub media: BTreeMap<String, DeviceMedia>,
     pub active: Vec<Active>,
+    /// Changes whenever browsing would show something else.
+    pub catalog: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

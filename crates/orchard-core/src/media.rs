@@ -38,6 +38,30 @@ pub fn format(path: &str) -> Format {
     }
 }
 
+/// Whether contents start like some picture or video, whatever their name says.
+pub fn starts_like_media(head: &[u8]) -> bool {
+    let starts: [&[u8]; 10] = [
+        b"\xff\xd8\xff",
+        b"\x89PNG",
+        b"GIF8",
+        b"RIFF",
+        b"II*\0",
+        b"MM\0*",
+        b"BM",
+        b"\xff\x0a",
+        b"\0\0\0\x0cJXL ",
+        b"\0\0\0\x0cjP  ",
+    ];
+    // HEIC, AVIF, MOV and MP4 begin with a length and the name of the first part.
+    let parts: [&[u8]; 6] = [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"];
+    starts.iter().any(|start| head.starts_with(start))
+        || head.get(4..8).is_some_and(|name| parts.contains(&name))
+}
+
+pub fn is_raw(path: &str) -> bool {
+    matches!(extension(path).as_str(), "dng" | "raw")
+}
+
 /// Assigns every path to an asset, keyed by folder and stem.
 ///
 /// Camera names repeat across folders after 9999 pictures, so a bare file name
@@ -65,9 +89,9 @@ pub fn group<'a>(
         .collect()
 }
 
-const EDITS: &str = "PhotoData/Mutations/";
+pub(crate) const EDITS: &str = "PhotoData/Mutations/";
 
-fn is_edit(path: &str) -> bool {
+pub(crate) fn is_edit(path: &str) -> bool {
     path.starts_with(EDITS)
 }
 
@@ -80,7 +104,7 @@ fn part(path: &str, has_still: bool) -> Part {
     }
 }
 
-fn asset_key(path: &str) -> String {
+pub(crate) fn asset_key(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(EDITS) {
         // Edits live in a folder named after their original:
         // PhotoData/Mutations/DCIM/100APPLE/IMG_0001/Adjustments/FullSizeRender.heic
@@ -97,7 +121,7 @@ fn asset_key(path: &str) -> String {
     }
 }
 
-fn extension(path: &str) -> String {
+pub(crate) fn extension(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => extension.to_ascii_lowercase(),
@@ -159,5 +183,21 @@ mod tests {
         assert_eq!(assets.len(), 4);
         assert_eq!(format("a.b/noext"), Format::Unknown);
         assert_eq!(format("ünï.cödé.JPG"), Format::Image);
+    }
+
+    #[test]
+    fn contents_tell_pictures_from_pages_and_scripts() {
+        for head in [&b"\xff\xd8\xff\xe0"[..], b"\0\0\0\x18ftypheic", b"II*\0"] {
+            assert!(starts_like_media(head));
+        }
+        for head in [
+            &b""[..],
+            b"<!DOCTYPE html>",
+            b"#!/bin/sh\n",
+            b"#EXTM3U\n",
+            b"[Desktop",
+        ] {
+            assert!(!starts_like_media(head));
+        }
     }
 }

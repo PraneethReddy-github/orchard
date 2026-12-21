@@ -4,12 +4,15 @@ import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { phone, tablet } from "./devices.mjs";
 import { App, until } from "./driver.mjs";
+import { pictures } from "./pictures.mjs";
 
 const small = [1366, 768];
 const large = [1920, 1080];
 const narrow = [720, 520];
 const TAB = "\uE004";
 const ENTER = "\uE007";
+const ESCAPE = "\uE00C";
+const SHIFT = "shift";
 
 /** A Live Photo, a picture and whatever else a scene needs. */
 function camera(more) {
@@ -38,7 +41,7 @@ const scenes = {
     await app.click("Run the check");
     await app.sees("Other programs using the device");
     await app.shoot("settings-1920-dark");
-    await app.click("Device");
+    await app.openDevice();
     await app.sees("Battery health");
     await app.shoot("ready-1920-dark");
     // The choice belongs to the service, so another client sees it too.
@@ -50,7 +53,7 @@ const scenes = {
   async second({ start }) {
     const app = await start({ devices: [phone, tablet], size: small });
     await app.sees("Mara’s iPhone");
-    await app.run(`document.querySelectorAll('.tab')[1].click()`);
+    await app.run(`document.querySelectorAll('.tab')[2].click()`);
     await app.sees("Not offered by this device");
     await app.shoot("tablet-1366-light");
     assert.match(
@@ -72,9 +75,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    await app.press(TAB);
-    await app.press(TAB);
-    await app.press(TAB);
+    // Photos, the device, Settings, then the only action.
+    for (let i = 0; i < 4; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -93,7 +95,7 @@ const scenes = {
     await app.click("Ask to trust this computer");
     await app.sees("Declined");
     await app.shoot("declined-720-light");
-    await app.run(`document.querySelectorAll('.tab')[1].click()`);
+    await app.run(`document.querySelectorAll('.tab')[2].click()`);
     await app.sees("Enter the passcode");
     await app.shoot("locked-720-light");
   },
@@ -148,7 +150,7 @@ const scenes = {
     await app.sees("2 new");
     await app.click("Settings");
     await app.click("Dark");
-    await app.click("Device");
+    await app.openDevice();
     await rm(join(app.home, "phone/DCIM/100APPLE/IMG_0002.JPG"));
     const folder = join(app.home, "photos");
     assert.equal((await app.cli("import", folder)).code, 2);
@@ -181,6 +183,94 @@ const scenes = {
     await app.shoot("drive-720-light");
     await rename(`${folder}-away`, folder);
     await app.sees("is complete");
+  },
+
+  async photos({ start }) {
+    const files = { "photos/.keep": "", ...pictures("phone", 160) };
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: small,
+      files,
+    });
+    await app.sees("161 new");
+    await app.click("Photos");
+    await app.sees("161 items");
+    await app.paints(12);
+    await app.shoot("photos-1366-light");
+
+    await app.pick(1);
+    await app.sees("On the device");
+    await app.sees("No verified copy");
+    await app.click("View");
+    await app.paints(1, ".viewer img");
+    await app.shoot("viewer-1366-light");
+    await app.press(ESCAPE);
+
+    // The damaged one says why there is nothing to see.
+    await app.pick(0);
+    await app.click("View");
+    await until("a reason", () =>
+      app.run(`document.querySelector('.viewer [role=alert]')?.innerText`),
+    );
+    await app.shoot("viewer-damaged-1366-light");
+    await app.press(ESCAPE);
+
+    const folder = join(app.home, "photos");
+    // The folder dialog belongs to the desktop and cannot be driven from here.
+    await app.request("add_archive", { path: folder });
+    await app.pick(1);
+    await app.pick(4, SHIFT);
+    await app.sees("4 selected");
+    await app.shoot("photos-selected-1366-light");
+    await app.click("Import 4");
+    await app.sees("is complete");
+    await app.choose("Where", "Saved");
+    await app.sees("4 items");
+    await app.pick(0);
+    await app.sees("Saved and compared");
+    await app.shoot("photos-saved-1366-light");
+  },
+
+  async library({ start }) {
+    const files = pictures("phone", 400);
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: large,
+      files,
+    });
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Photos");
+    await app.sees("401 items");
+    await app.paints(24);
+    await app.shoot("photos-1920-dark");
+    await app.choose("Size", "List");
+    await app.sees("IMG_0400");
+    await app.paints(8);
+    await app.shoot("photos-list-1920-dark");
+    await app.click("2024");
+    await app.sees("2024");
+    await app.run(`document.querySelector('.tools input').focus()`);
+    await app.press("z");
+    await app.sees("No name matches");
+    await app.shoot("photos-none-1920-dark");
+    await app.click("Show everything");
+    await app.sees("401 items");
+  },
+
+  async small_library({ start }) {
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: narrow,
+      files: pictures("phone", 40),
+    });
+    await app.click("Photos");
+    await app.sees("41 items");
+    await app.paints(3);
+    await app.shoot("photos-720-light");
+    await app.pick(1);
+    await app.sees("On the device");
+    await app.shoot("photos-selected-720-light");
   },
 
   async restart({ start }) {

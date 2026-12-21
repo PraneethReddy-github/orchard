@@ -16,4 +16,8 @@ jobs: Array<JobSummary>,
 /**
  * Keyed by device identifier.
  */
-media: { [key in string]: DeviceMedia }, active: Array<Active>, };
+media: { [key in string]: DeviceMedia }, active: Array<Active>, 
+/**
+ * Changes whenever browsing would show something else.
+ */
+catalog: number, };

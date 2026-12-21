@@ -1,6 +1,6 @@
 /** Runs the real desktop app on a private display and drives it through WebDriver. */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -54,6 +54,8 @@ export class App {
     for (const [path, text] of Object.entries(files)) {
       await mkdir(dirname(join(this.home, path)), { recursive: true });
       await writeFile(join(this.home, path), text);
+      if (text.modified)
+        await utimes(join(this.home, path), text.modified, text.modified);
     }
     const display = `:${90 + slot}`;
     const [port, native] = [4500 + slot * 2, 4501 + slot * 2];
@@ -175,6 +177,58 @@ export class App {
       ),
     );
     await this.#request("POST", `/element/${element[ELEMENT]}/click`, {});
+  }
+
+  /** Chooses an entry of a list by its visible text. */
+  choose(label, entry) {
+    return this.run(
+      `(() => {
+        const list = [...document.querySelectorAll('select')].find((e) => (e.ariaLabel ?? e.labels[0].firstChild.textContent) === arguments[0]);
+        list.value = [...list.options].find((o) => o.text === arguments[1]).value;
+        list.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`,
+      label,
+      entry,
+    );
+  }
+
+  /** Asks the service the way the page does. */
+  request(method, params) {
+    return this.#request("POST", "/execute/async", {
+      script: `const [request, done] = arguments;
+        window.__TAURI_INTERNALS__.invoke('call', { request }).then(done, (e) => done({ failed: e }))`,
+      args: [{ method, params }],
+    });
+  }
+
+  openDevice() {
+    return this.run("document.querySelectorAll('.tab')[1].click()");
+  }
+
+  /** Clicks the picture at a place in the current order. */
+  async pick(index, modifier) {
+    await until(`picture ${index}`, () =>
+      this.run(
+        `(() => {
+          const tile = document.getElementById('photo-' + arguments[0]);
+          tile?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: arguments[1] }));
+          return Boolean(tile);
+        })()`,
+        index,
+        modifier === "shift",
+      ),
+    );
+  }
+
+  /** Waits until so many pictures are really decoded. */
+  paints(count, selector = ".tile img") {
+    return until(`${count} pictures`, () =>
+      this.run(
+        `[...document.querySelectorAll(arguments[0])].filter((i) => i.naturalWidth > 0).length >= arguments[1]`,
+        selector,
+        count,
+      ),
+    );
   }
 
   async press(...keys) {

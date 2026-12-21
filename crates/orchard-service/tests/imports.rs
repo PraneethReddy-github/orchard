@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use orchard_core::catalog::{Filter, Place};
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
-use orchard_core::protocol::{ErrorCode, Reply, Request, Snapshot, Started};
+use orchard_core::protocol::{ErrorCode, PictureSize, Reply, Request, Snapshot, Started};
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::client::{Client, ClientError, Updates};
+use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::server::{self, App, InstanceLock};
@@ -38,10 +40,18 @@ impl Service {
         let store = Store::open(&dir.join("orchard.db")).unwrap();
         let store = Arc::new(Mutex::new(store));
         let hub = Hub::new(bus.clone(), store.clone(), timing, true).unwrap();
-        let importer = Importer::new(hub.clone(), bus.clone(), store, dir.join("scratch")).unwrap();
+        let importer =
+            Importer::new(hub.clone(), bus.clone(), store.clone(), dir.join("scratch")).unwrap();
+        let gallery = Gallery::new(
+            store,
+            importer.clone(),
+            dir.join("pictures"),
+            dir.join("scratch"),
+        );
         let app = App {
             hub: hub.clone(),
             importer: importer.clone(),
+            gallery,
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();
         let socket = dir.join("sock");
@@ -502,6 +512,114 @@ async fn a_cancelled_import_frees_the_space_of_its_unfinished_file() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the unfinished file is still there");
+}
+
+fn photo(path: &Path, side: u32, color: [u8; 3]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::RgbImage::from_pixel(side, side / 2, image::Rgb(color))
+        .save_with_format(path, image::ImageFormat::Jpeg)
+        .unwrap();
+}
+
+async fn picture(service: &Service, key: &str, size: PictureSize) -> Result<PathBuf, ClientError> {
+    let request = Request::Picture {
+        udid: PHONE.into(),
+        key: key.into(),
+        size,
+    };
+    match service.call(request).await? {
+        Reply::Picture { path } => Ok(path.into()),
+        other => panic!("wrong reply: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_come_from_the_device_first_and_from_the_archive_later() {
+    let files = Files::new();
+    let key = "DCIM/100APPLE/IMG_0005";
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let original = files.phone().join(format!("{key}.JPG"));
+    photo(&original, 3000, [200, 30, 30]);
+    let thumbnail = format!("PhotoData/Thumbnails/V2/{key}.JPG/5005.JPG");
+    photo(&files.phone().join(thumbnail), 200, [30, 30, 200]);
+    service
+        .call(Request::Scan { udid: PHONE.into() })
+        .await
+        .unwrap();
+    until(&mut updates, |s| new_files(s) == Some(4)).await;
+    let read = |path: PathBuf| image::open(path).unwrap().to_rgb8();
+
+    let small = read(picture(&service, key, PictureSize::Small).await.unwrap());
+    assert_eq!(small.dimensions(), (200, 100));
+    assert!(
+        small.get_pixel(5, 5).0[2] > 150,
+        "the device's own thumbnail"
+    );
+    let large = read(picture(&service, key, PictureSize::Large).await.unwrap());
+    assert_eq!(large.dimensions(), (2400, 1200));
+    assert!(large.get_pixel(5, 5).0[0] > 150);
+    // A video without a thumbnail is no reason to read gigabytes.
+    let refused = picture(&service, "DCIM/100APPLE/IMG_0002", PictureSize::Small).await;
+    assert!(matches!(
+        refused,
+        Err(ClientError::Refused(f)) if f.code == ErrorCode::NoPicture
+    ));
+
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    service.bus.detach(PHONE);
+    until(&mut updates, |s| s.connected.is_empty()).await;
+    std::fs::remove_dir_all(files.dir.path().join("pictures")).unwrap();
+    let saved = read(picture(&service, key, PictureSize::Small).await.unwrap());
+    assert_eq!(saved.dimensions(), (360, 180));
+    assert!(
+        saved.get_pixel(5, 5).0[0] > 150,
+        "made from the saved original"
+    );
+    let scratch = files.dir.path().join("scratch");
+    assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browsing_follows_an_import() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let filter = |place| Filter {
+        place,
+        ..Filter::default()
+    };
+    let count = async |place| match service
+        .call(Request::Browse {
+            filter: filter(place),
+        })
+        .await
+    {
+        Ok(Reply::Outline(outline)) => (outline.count, outline.revision),
+        other => panic!("wrong reply: {other:?}"),
+    };
+    let before = count(Some(Place::Unsaved)).await;
+    assert_eq!((before.0, count(Some(Place::Saved)).await.0), (2, 0));
+    let id = service.import(&archive).await.unwrap();
+    let done = until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    assert_ne!(done.imports.catalog, before.1);
+    assert_eq!(count(Some(Place::Saved)).await.0, 2);
+    let request = Request::Assets {
+        filter: filter(None),
+        offset: 1,
+        limit: 10,
+    };
+    let Ok(Reply::Assets { assets, revision }) = service.call(request).await else {
+        panic!("wrong reply");
+    };
+    assert_eq!((assets.len(), revision), (1, count(None).await.1));
+    let request = Request::Pieces {
+        udid: PHONE.into(),
+        key: "DCIM/100APPLE/IMG_0001".into(),
+    };
+    let Ok(Reply::Pieces(pieces)) = service.call(request).await else {
+        panic!("wrong reply");
+    };
+    assert!(pieces.len() == 2 && pieces.iter().all(|p| p.on_device && p.copies.len() == 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]

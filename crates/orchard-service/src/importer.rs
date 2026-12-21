@@ -2,6 +2,7 @@
 //! one request at a time and competing readers only slow each other down.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,14 @@ use crate::hub::{Hub, lock, now, storage};
 const RECHECK: Duration = Duration::from_secs(3);
 const PROGRESS: Duration = Duration::from_millis(250);
 const ATTEMPTS: u32 = 3;
+/// Older requests are dropped, because the person scrolled on.
+const MAX_WANTED: usize = 64;
+/// How long a picture waits for its turn. A large file being copied can take longer.
+const PICTURE: Duration = Duration::from_secs(15);
+/// So that scrolling never holds up an import for long.
+const PICTURES_BETWEEN_FILES: u32 = 4;
+/// How long an idle session stays open for more pictures.
+const LINGER: Duration = Duration::from_millis(400);
 /// Left free so that an import never fills a drive to the last byte.
 const RESERVE: u64 = 64 * 1024 * 1024;
 
@@ -59,10 +68,18 @@ struct Live {
     /// Counting a large library takes a moment, so it is not repeated for every progress step.
     libraries: BTreeMap<String, Option<Library>>,
     problems: HashMap<String, String>,
+    /// Files somebody waits to see, the latest request last.
+    wanted: HashMap<String, Vec<Wanted>>,
     /// Whether the latest archive was there, and when somebody looked.
     reachable: Option<(String, Instant, bool)>,
     /// Devices whose library must be counted again.
     stale: HashSet<String>,
+}
+
+struct Wanted {
+    path: String,
+    limit: u64,
+    answer: mpsc::Sender<Result<Vec<u8>, SourceError>>,
 }
 
 impl Live {
@@ -259,6 +276,7 @@ impl Importer {
         let hints_due = lock(&self.live).hints_due.contains(udid);
         let jobs = lock(&self.store).due_jobs(udid)?;
         if gone.load(Ordering::Relaxed) {
+            lock(&self.live).wanted.remove(udid);
             for job in &jobs {
                 lock(&self.store).wait(job.id, WaitFor::Device)?;
             }
@@ -270,12 +288,14 @@ impl Importer {
         } else {
             self.first_ready(&jobs)?
         };
-        if ready.is_none() && !scan_due && !hints_due {
+        let looking = lock(&self.live).wanted.contains_key(udid);
+        if ready.is_none() && !scan_due && !hints_due && !looking {
             return Ok(Turn::Wait);
         }
         let mut source = match Handle::current().block_on(self.bus.open_media(udid)) {
             Ok(source) => source,
             Err(error) => {
+                lock(&self.live).wanted.remove(udid);
                 if scan_due {
                     self.report_scan(udid, &error);
                 }
@@ -288,11 +308,88 @@ impl Importer {
                 return Ok(Turn::Wait);
             }
         };
+        // Pictures are small and somebody waits for them.
+        let linger = if ready.is_none() && !scan_due {
+            LINGER
+        } else {
+            Duration::ZERO
+        };
+        if !self.show(udid, source.as_mut(), linger, gone) {
+            return Ok(Turn::Wait);
+        }
         match ready {
             None if scan_due => self.scan(udid, source.as_mut(), gone),
+            None if !hints_due => Ok(Turn::Next),
             None => self.read_library(udid, source.as_mut()),
             Some((job, archive)) => self.import(job, archive, source.as_mut(), gone),
         }
+    }
+
+    /// Reads the files that somebody wants to see. Returns whether the session still works.
+    fn show(
+        &self,
+        udid: &str,
+        source: &mut dyn Source,
+        linger: Duration,
+        gone: &AtomicBool,
+    ) -> bool {
+        let mut last = Instant::now();
+        let mut shown = 0;
+        loop {
+            if linger.is_zero() && shown == PICTURES_BETWEEN_FILES {
+                return true;
+            }
+            shown += 1;
+            let next = {
+                let mut live = lock(&self.live);
+                let next = live.wanted.get_mut(udid).and_then(Vec::pop);
+                if next.is_none() {
+                    live.wanted.remove(udid);
+                }
+                next
+            };
+            let Some(wanted) = next else {
+                if last.elapsed() >= linger || gone.load(Ordering::Relaxed) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let result = read_small(source, &wanted.path, wanted.limit);
+            let ended = matches!(&result, Err(error) if error.ends_session());
+            // Nobody listens any more if it took too long.
+            let _ = wanted.answer.send(result);
+            if ended {
+                return false;
+            }
+            last = Instant::now();
+        }
+    }
+
+    /// Reads a file from a connected device between other work. Blocks until it is there.
+    pub fn look_at(&self, udid: &str, path: &str, limit: u64) -> Result<Vec<u8>, SourceError> {
+        let (answer, result) = mpsc::channel();
+        {
+            let workers = lock(&self.workers);
+            let worker = workers
+                .get(udid)
+                .filter(|w| !w.gone.load(Ordering::Relaxed))
+                .ok_or(SourceError::Gone)?;
+            let mut live = lock(&self.live);
+            let wanted = live.wanted.entry(udid.into()).or_default();
+            if wanted.len() >= MAX_WANTED {
+                wanted.remove(0);
+            }
+            wanted.push(Wanted {
+                path: path.into(),
+                limit,
+                answer,
+            });
+            worker.wake.notify_one();
+        }
+        result
+            .recv_timeout(PICTURE)
+            .unwrap_or(Err(SourceError::Gone))
     }
 
     /// The first import whose drive is there and has room. The others note what they need.
@@ -519,6 +616,12 @@ impl Importer {
                 return Ok(Turn::Next);
             }
             if gone.load(Ordering::Relaxed) {
+                lock(&self.store).wait(job.id, WaitFor::Device)?;
+                return Ok(Turn::Wait);
+            }
+            // shortcut: a picture waits until the current file is complete,
+            // interrupt long files if that turns out to be annoying.
+            if !self.show(&job.device, source, Duration::ZERO, gone) {
                 lock(&self.store).wait(job.id, WaitFor::Device)?;
                 return Ok(Turn::Wait);
             }
@@ -972,9 +1075,12 @@ impl Importer {
     fn publish(&self) {
         let read = {
             let store = lock(&self.store);
-            store.archives().and_then(|a| Ok((a, store.jobs()?)))
+            let catalog = store.catalog_revision();
+            store
+                .archives()
+                .and_then(|a| Ok((a, store.jobs()?, catalog)))
         };
-        let (archives, jobs) = match read {
+        let (archives, jobs, catalog) = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::error!(%error, "could not read import state");
@@ -1001,10 +1107,28 @@ impl Importer {
                 jobs,
                 media: media.collect(),
                 active: live.active.values().cloned().collect(),
+                catalog,
             }
         };
         self.hub.set_imports(imports);
     }
+}
+
+fn read_small(source: &mut dyn Source, path: &str, limit: u64) -> Result<Vec<u8>, SourceError> {
+    let mut bytes = Vec::new();
+    let mut too_large = false;
+    source.read(path, 0, &mut |chunk| {
+        too_large = (bytes.len() + chunk.len()) as u64 > limit;
+        if too_large {
+            return ControlFlow::Break(());
+        }
+        bytes.extend_from_slice(chunk);
+        ControlFlow::Continue(())
+    })?;
+    if too_large {
+        return Err(SourceError::Failed("the file is too large".into()));
+    }
+    Ok(bytes)
 }
 
 /// Counts what an earlier attempt already wrote.

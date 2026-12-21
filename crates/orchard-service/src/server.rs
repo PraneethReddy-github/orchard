@@ -19,6 +19,7 @@ use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
 use crate::diagnose::{System, diagnose};
+use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
 
@@ -33,6 +34,7 @@ const IDLE: Duration = Duration::from_secs(60);
 pub struct App {
     pub hub: Arc<Hub>,
     pub importer: Arc<Importer>,
+    pub gallery: Arc<Gallery>,
 }
 
 /// Held for the life of the service so a second instance cannot start.
@@ -215,7 +217,11 @@ async fn send(lines: &mut Lines, line: &ServerLine) -> Result<(), LinesCodecErro
 }
 
 async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
-    let App { hub, importer } = app;
+    let App {
+        hub,
+        importer,
+        gallery,
+    } = app;
     match request {
         Request::Health => Ok(Reply::Health(hub.health())),
         Request::Snapshot => Ok(Reply::Snapshot(hub.snapshot())),
@@ -229,8 +235,12 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
             // Declined while the device is there, so it stays in the list with its work.
             let stays = hub.snapshot().remembered.iter().any(|d| d.udid == udid);
             if !stays {
-                let importer = importer.clone();
-                let _ = tokio::task::spawn_blocking(move || importer.forget(&udid)).await;
+                let (importer, gallery) = (importer.clone(), gallery.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    importer.forget(&udid);
+                    gallery.forget(&udid);
+                })
+                .await;
             }
             forgotten.map(|()| Reply::Done)
         }
@@ -246,6 +256,12 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
             code: ErrorCode::BadRequest,
             message: "That request is not valid here.".into(),
         }),
+        Request::Picture { udid, key, size } => {
+            let path = gallery.picture(udid, key, size).await?;
+            Ok(Reply::Picture {
+                path: path.to_string_lossy().into_owned(),
+            })
+        }
         // These read files and can wait for the store, which must not hold up others.
         request => {
             let app = app.clone();
@@ -263,8 +279,19 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
 }
 
 fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
-    let importer = &app.importer;
+    let App {
+        importer, gallery, ..
+    } = app;
     match request {
+        Request::Browse { filter } => gallery.browse(&filter).map(Reply::Outline),
+        Request::Assets {
+            filter,
+            offset,
+            limit,
+        } => gallery
+            .assets(&filter, offset, limit)
+            .map(|(revision, assets)| Reply::Assets { revision, assets }),
+        Request::Pieces { udid, key } => gallery.pieces(&udid, &key).map(Reply::Pieces),
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {
             app.hub.save_settings(&settings).map(|()| Reply::Done)

@@ -1,5 +1,6 @@
 //! SQLite persistence. Only the service opens this database.
 
+use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -20,6 +21,7 @@ pub use imports::{
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_devices.sql"),
     include_str!("../migrations/0002_imports.sql"),
+    include_str!("../migrations/0003_catalog.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +87,9 @@ pub struct RememberedDevice {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
+    /// Grows whenever the catalog would look different.
+    pub(crate) revision: Cell<u64>,
 }
 
 impl Store {
@@ -124,7 +128,11 @@ impl Store {
             tx.pragma_update(None, "user_version", (index + 1) as i64)?;
             tx.commit()?;
         }
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            // Different after every start, so that nobody takes an old list for a new one.
+            revision: Cell::new(chrono::Utc::now().timestamp() as u64),
+        })
     }
 
     pub fn settings(&self) -> Result<Settings, StoreError> {
@@ -200,6 +208,7 @@ impl Store {
         }
         tx.execute("DELETE FROM device WHERE udid = ?1", [udid])?;
         tx.commit()?;
+        self.changed();
         Ok(())
     }
 }

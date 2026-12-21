@@ -7,6 +7,7 @@ use clap::Parser;
 use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
+use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::server::{self, App, InstanceLock};
@@ -57,10 +58,12 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let store = Arc::new(Mutex::new(Store::open(&paths.database())?));
     let (bus, simulated) = select_bus(options)?;
     let hub = Hub::new(bus.clone(), store.clone(), Timing::default(), simulated)?;
-    let importer = Importer::new(hub.clone(), bus, store, paths.scratch())?;
+    let importer = Importer::new(hub.clone(), bus, store.clone(), paths.scratch())?;
+    let gallery = Gallery::new(store, importer.clone(), paths.pictures(), paths.scratch());
     let app = App {
         hub: hub.clone(),
         importer: importer.clone(),
+        gallery,
     };
     let listener = server::bind(&paths.socket(), lock)?;
     let owner = std::fs::metadata(&paths.runtime)?.uid();

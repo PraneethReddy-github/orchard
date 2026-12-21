@@ -20,6 +20,11 @@ export function chooseFolder(): Promise<string | null> {
   return invoke<string | null>('choose_folder')
 }
 
+/** Opens a saved original in another program, or shows it in the file manager. */
+export function openSaved(archive: string, path: string, reveal: boolean): Promise<null> {
+  return invoke<null>('open_saved', { archive, path, reveal })
+}
+
 /** Commands reject with a Failure, but the bridge itself can throw anything. */
 export function failureText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'message' in error) {

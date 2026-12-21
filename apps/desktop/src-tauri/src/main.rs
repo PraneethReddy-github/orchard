@@ -1,18 +1,24 @@
 //! Desktop window. All state lives in the service, so closing this loses nothing.
 
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use orchard_core::media::{Format, format, starts_like_media};
 use orchard_core::paths::Paths;
-use orchard_core::protocol::{ErrorCode, Failure, Reply, Request, Snapshot};
+use orchard_core::protocol::{ErrorCode, Failure, PictureSize, Reply, Request, Snapshot};
+use orchard_core::source::is_safe;
 use orchard_service::client::{Client, ClientError};
 use serde::Serialize;
+use tauri::http::{Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::Semaphore;
 
 const SERVICE_EVENT: &str = "service";
 const RETRY: Duration = Duration::from_secs(1);
@@ -79,6 +85,79 @@ async fn choose_folder(window: tauri::Window) -> Result<Option<String>, Failure>
         .into_string()
         .map_err(|_| failed("The name of that folder is not valid text.".into()))?;
     Ok(Some(path))
+}
+
+/// Opens a saved original in its usual program, or shows it in the file manager.
+#[tauri::command]
+async fn open_saved(
+    paths: State<'_, Paths>,
+    archive: String,
+    path: String,
+    reveal: bool,
+) -> Result<(), Failure> {
+    let failed = |message: &str| Failure {
+        code: ErrorCode::BadRequest,
+        message: message.into(),
+    };
+    // Only pictures and videos, because opening other kinds of files could run them.
+    if !is_safe(&path) || !matches!(format(&path), Format::Image | Format::Video) {
+        return Err(failed("That file cannot be opened from here."));
+    }
+    let Reply::Snapshot(snapshot) = call(paths, Request::Snapshot).await? else {
+        return Err(failed("The service sent an unexpected reply."));
+    };
+    let folder = snapshot.imports.archives.iter().find(|a| a.id == archive);
+    let file = folder
+        .map(|a| Path::new(&a.path).join(&path))
+        .filter(|file| file.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .ok_or_else(|| failed("The drive with this file is not connected."))?;
+    // Other programs may go by the contents, and those come from the device.
+    let mut head = Vec::new();
+    let read = std::fs::File::open(&file).and_then(|f| f.take(16).read_to_end(&mut head));
+    if !reveal && (read.is_err() || !starts_like_media(&head)) {
+        return Err(failed(
+            "That file does not contain a picture or video. You can still show it in its folder.",
+        ));
+    }
+    let opened = if reveal {
+        tauri_plugin_opener::reveal_item_in_dir(file)
+    } else {
+        tauri_plugin_opener::open_path(file, None::<&str>)
+    };
+    opened.map_err(|error| failed(&format!("The file could not be opened: {error}")))
+}
+
+/// Pictures for the window, as `picture://localhost/small?udid=…&key=…`.
+struct Pictures(Semaphore);
+
+async fn picture(app: &AppHandle, uri: String) -> Result<Vec<u8>, StatusCode> {
+    let url = tauri::Url::parse(&uri).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let size = match url.path() {
+        "/small" => PictureSize::Small,
+        "/large" => PictureSize::Large,
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let value = |name: &str| {
+        let mut pairs = url.query_pairs();
+        pairs
+            .find(|(key, _)| key == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let (Some(udid), Some(key)) = (value("udid"), value("key")) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let paths = app.state::<Paths>();
+    // The service answers a limited number of clients, and other requests need room too.
+    let turns = app.state::<Pictures>();
+    let _turn = turns.0.acquire().await.map_err(|_| StatusCode::GONE)?;
+    match call(paths.clone(), Request::Picture { udid, key, size }).await {
+        Ok(Reply::Picture { path }) if Path::new(&path).starts_with(paths.pictures()) => {
+            tokio::fs::read(path)
+                .await
+                .map_err(|_| StatusCode::NOT_FOUND)
+        }
+        _ => Err(StatusCode::NOT_FOUND),
+    }
 }
 
 fn publish(app: &AppHandle, service: Service) {
@@ -180,10 +259,33 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .register_asynchronous_uri_scheme_protocol("picture", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut answer = Response::builder().header("Content-Type", "image/jpeg");
+                let body = match picture(&app, request.uri().to_string()).await {
+                    Ok(jpeg) => jpeg,
+                    Err(status) => {
+                        answer = answer.status(status);
+                        Vec::new()
+                    }
+                };
+                match answer.body(body) {
+                    Ok(answer) => responder.respond(answer),
+                    Err(error) => eprintln!("orchard: could not answer with a picture: {error}"),
+                }
+            });
+        })
+        .manage(Pictures(Semaphore::new(8)))
         .plugin(tauri_plugin_dialog::init())
         .manage(Latest(Mutex::new(Service::Connecting)))
         .manage(paths.clone())
-        .invoke_handler(tauri::generate_handler![call, current, choose_folder])
+        .invoke_handler(tauri::generate_handler![
+            call,
+            current,
+            choose_folder,
+            open_saved
+        ])
         .setup(move |app| {
             tauri::async_runtime::spawn(follow(app.handle().clone(), paths));
             Ok(())

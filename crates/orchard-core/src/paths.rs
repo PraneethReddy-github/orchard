@@ -66,6 +66,10 @@ impl Paths {
         self.data.join("scratch")
     }
 
+    pub fn pictures(&self) -> PathBuf {
+        self.cache.join("pictures")
+    }
+
     pub fn log(&self) -> PathBuf {
         self.data.join("service.log")
     }

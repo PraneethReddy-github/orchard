@@ -21,6 +21,20 @@ export function span(from: number, to: number, locale?: string): string {
   return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short' }).formatRange(from, to)
 }
 
+export function monthName(year: number, month: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(
+    new Date(year, month - 1),
+  )
+}
+
+export function day(at: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(at)
+}
+
+export function moment(at: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(at)
+}
+
 export function percent(fraction: number, locale?: string): string {
   return new Intl.NumberFormat(locale, { style: 'percent' }).format(fraction)
 }

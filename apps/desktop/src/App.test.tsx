@@ -73,7 +73,14 @@ const phone: ConnectedDevice = {
   facts,
 }
 
-const nothing: Imports = { archives: [], reachable: true, jobs: [], media: {}, active: [] }
+const nothing: Imports = {
+  archives: [],
+  reachable: true,
+  catalog: 1,
+  jobs: [],
+  media: {},
+  active: [],
+}
 
 function connected(...devices: ConnectedDevice[]): Service {
   return importing(nothing, ...devices)

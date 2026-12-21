@@ -11,7 +11,11 @@ import { DeviceFigure } from './DeviceFigure'
 import { ImportPanel } from './ImportPanel'
 import { TrustBadge, trustIcons } from './TrustBadge'
 
-export function DevicePage(props: { device: ConnectedDevice; snapshot: Snapshot }) {
+export function DevicePage(props: {
+  device: ConnectedDevice
+  snapshot: Snapshot
+  onBrowse: () => void
+}) {
   const { device, snapshot } = props
   const { facts, trust } = device
   const [busy, setBusy] = useState(false)
@@ -82,7 +86,9 @@ export function DevicePage(props: { device: ConnectedDevice; snapshot: Snapshot 
           </button>
         )}
 
-        {trust === 'trusted' && <ImportPanel udid={device.udid} snapshot={snapshot} />}
+        {trust === 'trusted' && (
+          <ImportPanel udid={device.udid} snapshot={snapshot} onBrowse={props.onBrowse} />
+        )}
 
         {facts && <FactList device={device} facts={facts} />}
 

@@ -7,6 +7,7 @@ use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
 use orchard_service::client::{Client, ClientError, Updates};
+use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::server::{self, App, InstanceLock};
@@ -46,11 +47,23 @@ impl Fixture {
         };
         let store = Arc::new(Mutex::new(Store::in_memory().unwrap()));
         let hub = Hub::new(bus.clone(), store.clone(), timing, true).unwrap();
-        let importer =
-            Importer::new(hub.clone(), bus.clone(), store, dir.path().join("scratch")).unwrap();
+        let importer = Importer::new(
+            hub.clone(),
+            bus.clone(),
+            store.clone(),
+            dir.path().join("scratch"),
+        )
+        .unwrap();
+        let gallery = Gallery::new(
+            store,
+            importer.clone(),
+            dir.path().join("pictures"),
+            dir.path().join("scratch"),
+        );
         let app = App {
             hub: hub.clone(),
             importer,
+            gallery,
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))
             .unwrap()

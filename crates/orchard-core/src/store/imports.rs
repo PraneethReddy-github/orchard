@@ -138,6 +138,14 @@ const IS_NEW: &str = "NOT EXISTS (
       AND a.size = f.size AND a.modified_ns = f.modified_ns)";
 
 impl Store {
+    pub fn catalog_revision(&self) -> u64 {
+        self.revision.get()
+    }
+
+    pub(super) fn changed(&self) {
+        self.revision.set(self.revision.get() + 1);
+    }
+
     /// Adding an archive again makes it the latest one, which new imports go to.
     pub fn add_archive(&self, id: &str, path: &str, now: i64) -> Result<(), StoreError> {
         self.db.execute(
@@ -218,6 +226,7 @@ impl Store {
             params![device, id],
         )?;
         tx.commit()?;
+        self.changed();
         Ok(())
     }
 
@@ -522,6 +531,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.changed();
         Ok(())
     }
 

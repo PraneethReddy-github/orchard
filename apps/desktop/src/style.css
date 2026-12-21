@@ -173,10 +173,6 @@ header {
   padding: 0.625rem 1rem 0;
 }
 
-header nav:last-child {
-  padding-bottom: 0.375rem;
-}
-
 .shelf {
   display: flex;
   flex: 1;
@@ -195,6 +191,7 @@ header nav:last-child {
   height: 3rem;
   min-width: 6rem;
   max-width: 26rem;
+  white-space: nowrap;
   border-color: transparent;
   border-radius: 12px 12px 0 0;
   background: transparent;
@@ -415,6 +412,370 @@ main {
   gap: 1rem;
   padding: 0.5rem 0;
   border-top: 1px solid var(--line);
+}
+
+input[type='search'],
+select {
+  height: 2.25rem;
+  min-width: 0;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: inherit;
+  font: inherit;
+}
+
+.library {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100%;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.875rem 1.25rem;
+}
+
+.tools input {
+  flex: 1 1 12rem;
+  align-self: end;
+}
+
+.choice {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.choice > span {
+  padding-left: 0.25rem;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+
+.choice select {
+  max-width: 12rem;
+}
+
+.library > footer {
+  padding: 0.5rem 1.25rem 0.75rem;
+}
+
+.empty {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1rem;
+  padding: 2rem;
+  text-align: center;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(15rem, 26%, 22rem);
+  min-height: 0;
+}
+
+.split > aside {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  overflow: auto;
+  padding: 0.25rem 1.25rem 1rem;
+  border-left: 1px solid var(--line);
+}
+
+.gallery {
+  display: flex;
+  min-height: 0;
+}
+
+.photos {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  margin-left: 1.25rem;
+}
+
+.photos:focus-visible {
+  outline: none;
+}
+
+.photos:focus-visible .active {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  z-index: 1;
+}
+
+.photos > svg {
+  display: block;
+}
+
+.month,
+.tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.month {
+  display: flex;
+  align-items: end;
+  height: 52px;
+  padding-bottom: 0.5rem;
+}
+
+.tile {
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--table);
+  user-select: none;
+}
+
+.month > b {
+  font-size: 1.125rem;
+}
+
+.picture {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  height: 100%;
+  color: var(--quiet);
+}
+
+.picture img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 140ms;
+}
+
+.picture.shown img {
+  opacity: 1;
+}
+
+.picture svg {
+  width: 32%;
+  max-width: 3rem;
+  height: auto;
+}
+
+/* The photo steps back inside its frame, so a selection is visible without colour. */
+.tile[aria-selected='true'] {
+  background: var(--accent);
+}
+
+.tile[aria-selected='true'] .picture {
+  overflow: hidden;
+  border-radius: 6px;
+  transform: scale(0.88);
+}
+
+.marks {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: flex;
+  gap: 4px;
+}
+
+.marks > * {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 6px;
+  background: rgb(18 24 27 / 82%);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 35%);
+  color: #fff;
+}
+
+.marks b {
+  padding: 0 5px;
+  font-size: 0.6875rem;
+}
+
+.photos.list .tile,
+.photos.list .month {
+  display: grid;
+  grid-template-columns: 44px minmax(8rem, 1.4fr) minmax(6rem, 1fr) minmax(8rem, 1fr) 6rem minmax(
+      7rem,
+      1.4fr
+    );
+  gap: 1rem;
+}
+
+.photos.list .month {
+  right: 0;
+  color: var(--quiet);
+}
+
+.photos.list .month > b {
+  grid-column: 1 / 3;
+  color: var(--ink);
+}
+
+.photos.list :is(.tile, .month) > :nth-last-child(2) {
+  text-align: right;
+}
+
+.photos.list .tile {
+  grid-template-rows: 100%;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.photos.list .tile > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photos.list .picture svg {
+  width: auto;
+  height: 1.5rem;
+}
+
+.photos.list .picture small {
+  display: none;
+}
+
+.photos.list .picture {
+  height: 44px;
+  border-radius: 5px;
+  background: var(--table);
+}
+
+.photos.list .tile[aria-selected='true'] {
+  background: color-mix(in oklab, var(--sheet), var(--accent) 16%);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
+.years {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 3.25rem 0.5rem 1rem;
+}
+
+main .years button {
+  min-height: 1.75rem;
+  padding: 0 0.5rem;
+  border-color: transparent;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.details h2,
+.details .path {
+  overflow-wrap: anywhere;
+}
+
+.details p > span,
+.details li > * {
+  display: block;
+}
+
+.details ul {
+  padding: 0;
+  list-style: none;
+}
+
+.details li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.split .fact,
+.details .caution {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.selection {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split .fact svg,
+.details svg {
+  flex: none;
+  width: 1.2em;
+  height: 1.2em;
+}
+
+.copy > .path,
+.copy > .folder {
+  display: block;
+}
+
+.copy button:first-child {
+  margin-left: -0.4rem;
+}
+
+.viewer {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  padding: 0.75rem;
+  border-radius: 0;
+  background: var(--table);
+}
+
+.viewer:not([open]) {
+  display: none;
+}
+
+.viewer > header {
+  grid-column: 1 / -1;
+  align-items: center;
+  padding: 0 0.5rem;
+}
+
+.viewer > header button {
+  margin-left: auto;
+}
+
+.viewer > img,
+.viewer > p {
+  place-self: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.viewer > p {
+  display: grid;
+  justify-items: center;
+  gap: 0.75rem;
+}
+
+.viewer > button {
+  align-self: center;
+  color: var(--ink);
 }
 
 /* Sits on the table like the sheet above it. */
@@ -661,6 +1022,63 @@ input[type='radio'].hue {
 }
 
 @media (max-width: 860px) {
+  .split {
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
+
+  .split > aside {
+    flex-direction: row;
+    max-height: 8.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  /* The panel is short here, so what can be done comes first. */
+  .selection {
+    flex: 0 0 13rem;
+    order: -1;
+  }
+
+  .split > aside > .details,
+  .split > aside > p {
+    flex: 1;
+  }
+
+  .tools input {
+    flex-basis: 100%;
+  }
+
+  .choice {
+    flex: 1 1 5.5rem;
+  }
+
+  .choice select {
+    width: 100%;
+    padding: 0 0.25rem;
+  }
+
+  .years {
+    display: none;
+  }
+
+  .photos {
+    margin-right: 1.25rem;
+  }
+
+  .split > aside[data-empty='true'] {
+    display: none;
+  }
+
+  .photos.list :is(.tile, .month) {
+    grid-template-columns: 44px minmax(6rem, 1.2fr) minmax(5rem, 0.8fr) 4.5rem minmax(6rem, 1fr);
+  }
+
+  .photos.list .tile > :nth-child(4),
+  .photos.list .month > :nth-child(3) {
+    display: none;
+  }
+
   .device {
     gap: 1.5rem;
     align-items: start;
