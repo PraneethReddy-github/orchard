@@ -1,0 +1,9 @@
+#!/bin/sh
+# Builds the real desktop app with simulated devices enabled and plays the UI scenes.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+"$root/tools/dev/run" sh -c 'set -e
+(cd apps/desktop && npx vite build --logLevel warn)
+cargo build --locked --quiet -j8 --target-dir target/ui -p orchard-desktop -p orchard-service \
+  --features orchard-desktop/custom-protocol,orchard-service/simulation
+exec node tools/ui/scenes.mjs "$@"' sh "$@"

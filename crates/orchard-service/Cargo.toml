@@ -1,0 +1,44 @@
+[package]
+name = "orchard-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "orchard"
+
+[features]
+# Simulated devices for tests and explicit development sessions. Never packaged.
+simulation = []
+
+[[bin]]
+name = "orchardd"
+path = "src/bin/orchardd.rs"
+
+[[bin]]
+name = "orchard"
+path = "src/bin/orchard.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap = { version = "4", features = ["derive"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+orchard-core.workspace = true
+orchard-usb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "devices"
+required-features = ["simulation"]
+
+[lints]
+workspace = true

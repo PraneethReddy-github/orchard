@@ -1,0 +1,4 @@
+dist
+src-tauri
+src/bindings
+package-lock.json

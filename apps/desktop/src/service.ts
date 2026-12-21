@@ -1,0 +1,49 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { useEffect, useState } from 'react'
+import type { Failure } from './bindings/Failure'
+import type { Reply } from './bindings/Reply'
+import type { Request } from './bindings/Request'
+import type { Snapshot } from './bindings/Snapshot'
+
+export type Service =
+  | { state: 'connecting' }
+  | { state: 'connected'; snapshot: Snapshot }
+  | { state: 'lost'; message: string }
+
+export function call(request: Request): Promise<Reply> {
+  return invoke<Reply>('call', { request })
+}
+
+/** Commands reject with a Failure, but the bridge itself can throw anything. */
+export function failureText(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return (error as Failure).message
+  }
+  return String(error)
+}
+
+export function useService(): Service {
+  const [service, setService] = useState<Service>({ state: 'connecting' })
+  useEffect(() => {
+    let active = true
+    let heard = false
+    const stop = listen<Service>('service', (event) => {
+      heard = true
+      if (active) setService(event.payload)
+    })
+    // Ask only after listening, so no change can fall in between.
+    void stop
+      .then(() => invoke<Service>('current'))
+      .then((first) => {
+        if (active && !heard) setService(first)
+      })
+    return () => {
+      active = false
+      void stop.then((unlisten) => {
+        unlisten()
+      })
+    }
+  }, [])
+  return service
+}

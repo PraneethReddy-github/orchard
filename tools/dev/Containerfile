@@ -1,0 +1,30 @@
+# Pinned toolchain for building, testing and packaging Orchard without
+# installing anything on the host. Debian 13 matches the oldest supported glibc.
+FROM docker.io/library/debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates curl file git patchelf pkg-config rpm xdg-utils \
+    libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev \
+    at-spi2-core dbus dbus-x11 webkit2gtk-driver weston xauth xvfb xdotool \
+    adwaita-icon-theme fonts-inter fonts-noto-core \
+    ffmpeg imagemagick libheif-examples libheif-plugin-libde265 libheif-plugin-x265 libimage-exiftool-perl \
+    libimobiledevice-utils openssl sqlite3 wl-clipboard xclip \
+  && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+ENV PATH=/opt/cargo/bin:/opt/node/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain 1.96.1 -c clippy,rustfmt \
+  && cargo install tauri-driver --version 2.2.0 --locked \
+  && chmod -R a+rwX /opt/cargo /opt/rustup
+
+ARG NODE_VERSION=22.23.4
+RUN curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+  && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" \
+    | grep " node-v${NODE_VERSION}-linux-x64.tar.xz$" | sha256sum -c - \
+  && mkdir -p /opt/node \
+  && tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C /opt/node --strip-components=1 \
+  && rm "node-v${NODE_VERSION}-linux-x64.tar.xz"
+
+WORKDIR /work

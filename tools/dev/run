@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs a command inside the pinned toolchain container, as the current user.
+# Build output and dependency caches stay outside the image so repeat runs are quick.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+# Changing the recipe changes the tag, so an outdated image is never reused.
+image=localhost/orchard-dev:$(sha256sum "$root/tools/dev/Containerfile" | cut -c1-12)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/orchard-dev
+mkdir -p "$cache/registry" "$cache/git" "$cache/npm"
+podman image exists "$image" || podman build -t "$image" -f "$root/tools/dev/Containerfile" "$root/tools/dev"
+exec podman run --rm --init --userns=keep-id --security-opt label=disable \
+  -v "$root:/work" -v "$cache/registry:/opt/cargo/registry" -v "$cache/git:/opt/cargo/git" \
+  -v "$cache/npm:/npm" -e npm_config_cache=/npm -e HOME=/tmp -e CI=1 \
+  -w /work "$image" "$@"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Checks exactly what is staged, without any unstaged or untracked file. Runs in its own
+# folder on disk and starts from a cheap copy of the build cache, so it is quick.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tree=${XDG_CACHE_HOME:-$HOME/.cache}/orchard-dev/staged
+mkdir -p "$tree"
+find "$tree" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+git -C "$root" checkout-index -a --prefix="$tree/"
+for part in target/test target/lint; do
+  if [ ! -d "$tree/$part" ] && [ -d "$root/$part" ]; then
+    mkdir -p "$tree/target"
+    cp -a --reflink=auto "$root/$part" "$tree/$part"
+  fi
+done
+cp -a --reflink=auto "$root/apps/desktop/node_modules" "$tree/apps/desktop/"
+exec "$tree/tools/check" "$@"

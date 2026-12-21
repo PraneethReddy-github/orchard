@@ -1,0 +1,229 @@
+//! SQLite persistence. Only the service opens this database.
+
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::device::Facts;
+
+/// Append only. A released migration is never edited.
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_devices.sql")];
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the database file cannot be opened: {0}")]
+    File(#[from] std::io::Error),
+    #[error("a stored value is not readable: {0}")]
+    Encoding(#[from] serde_json::Error),
+    #[error("the database was written by a newer version (schema {found}, supported {supported})")]
+    TooNew { found: usize, supported: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+// Unknown fields are ignored so that settings survive going back to an older version.
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Accent hue in degrees, 0 to 359.
+    pub accent_hue: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            accent_hue: 335,
+        }
+    }
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.accent_hue > 359 {
+            return Err("accent_hue must be between 0 and 359");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct RememberedDevice {
+    pub udid: String,
+    pub name: String,
+    pub model: String,
+    pub os_version: String,
+    /// Unix milliseconds.
+    pub last_seen: i64,
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        // SQLite gives its journal files the same permissions as the database.
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        Self::prepare(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> Result<Self, StoreError> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Self, StoreError> {
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        // Queue checkpoints must survive power loss, not only a crash.
+        db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+
+        let found = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+        if found > MIGRATIONS.len() {
+            return Err(StoreError::TooNew {
+                found,
+                supported: MIGRATIONS.len(),
+            });
+        }
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found) {
+            let tx = db.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(Self { db })
+    }
+
+    pub fn settings(&self) -> Result<Settings, StoreError> {
+        let raw: Option<String> = self
+            .db
+            .query_row("SELECT value FROM setting WHERE key = 'app'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(raw
+            .map(|r| serde_json::from_str(&r))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO setting (key, value) VALUES ('app', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [serde_json::to_string(settings)?],
+        )?;
+        Ok(())
+    }
+
+    /// Rewrites an unchanged record at most every five minutes to spare the disk.
+    pub fn remember(&self, udid: &str, facts: &Facts, now: i64) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO device (udid, name, model, os_version, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (udid) DO UPDATE SET
+               name = excluded.name, model = excluded.model,
+               os_version = excluded.os_version, last_seen = excluded.last_seen
+             WHERE name != excluded.name OR model != excluded.model
+               OR os_version != excluded.os_version
+               OR excluded.last_seen - last_seen >= 300000",
+            params![udid, facts.name, facts.product_type, facts.os_version, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn remembered(&self) -> Result<Vec<RememberedDevice>, StoreError> {
+        let mut query = self.db.prepare(
+            "SELECT udid, name, model, os_version, last_seen FROM device ORDER BY last_seen DESC",
+        )?;
+        let rows = query.query_map([], |r| {
+            Ok(RememberedDevice {
+                udid: r.get(0)?,
+                name: r.get(1)?,
+                model: r.get(2)?,
+                os_version: r.get(3)?,
+                last_seen: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn forget(&self, udid: &str) -> Result<(), StoreError> {
+        self.db
+            .execute("DELETE FROM device WHERE udid = ?1", [udid])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_database_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let _store = Store::open(&path).unwrap();
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let mode = file.unwrap().metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn settings_survive_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let wanted = Settings {
+            theme: Theme::Dark,
+            accent_hue: 20,
+        };
+        Store::open(&path).unwrap().save_settings(&wanted).unwrap();
+        assert_eq!(Store::open(&path).unwrap().settings().unwrap(), wanted);
+    }
+
+    #[test]
+    fn settings_from_a_newer_version_are_still_readable() {
+        let settings: Settings = serde_json::from_str(r#"{"theme":"dark","later":1}"#).unwrap();
+        assert_eq!(settings.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn a_newer_database_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        assert!(matches!(
+            Store::open(&path),
+            Err(StoreError::TooNew { found: 999, .. })
+        ));
+    }
+}

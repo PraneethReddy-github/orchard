@@ -1,0 +1,38 @@
+#!/bin/sh
+# Runs every check. Independent legs run side by side, each with its own build
+# folder so they never wait for each other's lock. Pass leg names to run a subset.
+set -u
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+run="$root/tools/dev/run"
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
+leg_test() { "$run" cargo test --frozen -j6 --workspace --features orchard-service/simulation --target-dir target/test; }
+leg_lint() { "$run" sh -c 'cargo fmt --all --check && cargo clippy --frozen -j6 --workspace --all-targets --features orchard-service/simulation --target-dir target/lint -- -D warnings'; }
+leg_types() { "$run" sh -c 'cd apps/desktop && npm run --silent typecheck'; }
+leg_weblint() { "$run" sh -c 'cd apps/desktop && npm run --silent lint'; }
+leg_webtest() { "$run" sh -c 'cd apps/desktop && npm test --silent'; }
+
+# Containers do not share cargo's download lock, so fetch once before splitting up.
+"$run" cargo fetch --locked --quiet || exit 1
+# The desktop crate refuses to compile without a frontend folder.
+mkdir -p "$root/apps/desktop/dist"
+legs=${*:-test lint types weblint webtest}
+pids=
+for leg in $legs; do
+  "leg_$leg" >"$logs/$leg" 2>&1 &
+  pids="$pids $leg:$!"
+done
+failed=0
+for entry in $pids; do
+  leg=${entry%%:*}
+  if wait "${entry##*:}"; then
+    echo "ok    $leg"
+    grep -E '^test result|^ +Tests ' "$logs/$leg" | grep -v ' 0 passed' || true
+  else
+    echo "FAIL  $leg"
+    tail -n 120 "$logs/$leg"
+    failed=1
+  fi
+done
+exit $failed
