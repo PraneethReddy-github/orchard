@@ -58,6 +58,11 @@ impl Paths {
         self.data.join("orchard.db")
     }
 
+    /// Exists only while the clipboard history is kept on disk.
+    pub fn clips(&self) -> PathBuf {
+        self.data.join("clips.db")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("service.sock")
     }

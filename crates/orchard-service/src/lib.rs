@@ -5,6 +5,7 @@ pub mod diagnose;
 pub mod gallery;
 pub mod hub;
 pub mod importer;
+pub mod pasteboard;
 pub mod server;
 #[cfg(feature = "simulation")]
 pub mod simulation;

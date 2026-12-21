@@ -42,6 +42,14 @@ const snapshot: Snapshot = {
   bus: { state: 'online' },
   connected: [],
   remembered: [],
+  clipboard: {
+    access: { state: 'full' },
+    private: null,
+    entries: 0,
+    pinned: 0,
+    storage: 'memory',
+    revision: 0,
+  },
   imports: {
     archives: [{ id: 'archive', path: '/archive' }],
     reachable: true,

@@ -38,9 +38,11 @@ export class App {
     size = [1180, 760],
     env = {},
     files = {},
+    headless = false,
   }) {
     const app = new App();
     try {
+      app.headless = headless;
       await app.#start(slot, devices, size, env, files);
     } catch (error) {
       await app.stop();
@@ -111,7 +113,11 @@ export class App {
       d.media ? { ...d, media: join(this.home, d.media) } : d,
     );
     await writeFile(script, JSON.stringify(placed));
-    this.service = this.#spawn(join(bin, "orchardd"), ["--simulate", script]);
+    this.service = this.#spawn(
+      join(bin, "orchardd"),
+      ["--simulate", script],
+      this.headless ? { ...this.env, DISPLAY: "" } : this.env,
+    );
     await until("the service", () =>
       this.cli("health").then((r) => r.code === 0),
     );
@@ -127,9 +133,26 @@ export class App {
     });
   }
 
-  #spawn(command, args) {
-    const child = spawn(command, args, {
+  /** Copies like another program on the same display. */
+  copy(data, type = "UTF8_STRING") {
+    const args = ["-selection", "clipboard", "-t", type];
+    const { status } = spawnSync("xclip", args, {
+      input: data,
       env: this.env,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    if (status !== 0) throw new Error("xclip could not copy");
+  }
+
+  /** What another program would paste. */
+  pasted() {
+    const args = ["-selection", "clipboard", "-o", "-t", "UTF8_STRING"];
+    return spawnSync("xclip", args, { env: this.env }).stdout.toString();
+  }
+
+  #spawn(command, args, env = this.env) {
+    const child = spawn(command, args, {
+      env,
       stdio: "ignore",
       detached: true,
     });
@@ -202,7 +225,7 @@ export class App {
   }
 
   openDevice() {
-    return this.run("document.querySelectorAll('.tab')[1].click()");
+    return this.run("document.querySelectorAll('.tab')[2].click()");
   }
 
   /** Clicks the picture at a place in the current order. */

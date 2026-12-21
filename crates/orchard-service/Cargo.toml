@@ -21,8 +21,10 @@ path = "src/bin/orchard.rs"
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
+orchard-clipboard.workspace = true
 orchard-core.workspace = true
 orchard-usb.workspace = true
 serde.workspace = true
@@ -36,9 +38,14 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+orchard-clipboard = { workspace = true, features = ["fake"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rusqlite.workspace = true
 tempfile = "3"
+
+[[test]]
+name = "clipboard"
+required-features = ["simulation"]
 
 [[test]]
 name = "devices"

@@ -10,6 +10,7 @@ use orchard_core::store::Store;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_usb::UsbBus;
 use tokio::signal::unix::{SignalKind, signal};
@@ -59,11 +60,22 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let (bus, simulated) = select_bus(options)?;
     let hub = Hub::new(bus.clone(), store.clone(), Timing::default(), simulated)?;
     let importer = Importer::new(hub.clone(), bus, store.clone(), paths.scratch())?;
-    let gallery = Gallery::new(store, importer.clone(), paths.pictures(), paths.scratch());
+    let gallery = Gallery::new(
+        store.clone(),
+        importer.clone(),
+        paths.pictures(),
+        paths.scratch(),
+    );
+    let open = || {
+        let system = orchard_clipboard::System::open()?;
+        Ok(Arc::new(system) as Arc<dyn orchard_clipboard::Clipboard>)
+    };
+    let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let app = App {
         hub: hub.clone(),
         importer: importer.clone(),
         gallery,
+        pasteboard: pasteboard.clone(),
     };
     let listener = server::bind(&paths.socket(), lock)?;
     let owner = std::fs::metadata(&paths.runtime)?.uid();
@@ -74,6 +86,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = server::serve(listener, app, owner) => {}
         () = importer.clone().run() => {}
         () = hub.run() => {}
+        () = pasteboard.run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }

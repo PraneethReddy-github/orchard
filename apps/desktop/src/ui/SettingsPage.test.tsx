@@ -1,0 +1,57 @@
+import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { ClipboardState } from '../bindings/ClipboardState'
+import type { Settings } from '../bindings/Settings'
+import { SettingsPage } from './SettingsPage'
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: () => Promise.resolve({ kind: 'done' }) }))
+
+const settings: Settings = {
+  theme: 'light',
+  accent_hue: 335,
+  clipboard: { history: true, persist: true, days: 7, items: 200 },
+}
+const state: ClipboardState = {
+  access: { state: 'full' },
+  private: null,
+  entries: 3,
+  pinned: 1,
+  storage: 'disk',
+  revision: 1,
+}
+
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+})
+afterEach(cleanup)
+
+test('turning the history off says what is removed, and only then does it', async () => {
+  const save = vi.fn()
+  render(<SettingsPage settings={settings} error={undefined} clipboard={state} onSave={save} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Keep what I copy' }))
+  expect(save).not.toHaveBeenCalled()
+  expect(screen.getByText(/removes all 3 entries for good, pinned ones too/)).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Stop and remove' }))
+  expect(save).toHaveBeenCalledWith({
+    ...settings,
+    clipboard: { ...settings.clipboard, history: false },
+  })
+})
+
+test('with nothing to lose the history is turned off at once', async () => {
+  const save = vi.fn()
+  const empty = { ...state, entries: 0, pinned: 0 }
+  render(<SettingsPage settings={settings} error={undefined} clipboard={empty} onSave={save} />)
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Keep what I copy' }))
+  expect(save).toHaveBeenCalledOnce()
+})
+
+test('a saved history that cannot be opened is reported', () => {
+  const failed = { ...state, storage: 'failed' } as const
+  render(<SettingsPage settings={settings} error={undefined} clipboard={failed} onSave={vi.fn()} />)
+  expect(screen.getByRole('alert').textContent).toMatch(/could not be opened/)
+  expect(screen.getByText(/deletes the file, but its contents may stay on the disk/)).toBeTruthy()
+})

@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' picture:; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'",
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' picture: data:; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'",
       "freezePrototype": true
     }
   },

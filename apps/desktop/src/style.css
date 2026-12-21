@@ -465,11 +465,17 @@ select {
 
 .empty {
   display: grid;
+  min-height: 100%;
   align-content: center;
   justify-items: center;
   gap: 1rem;
   padding: 2rem;
   text-align: center;
+}
+
+.empty > p {
+  max-width: 60ch;
+  text-wrap: balance;
 }
 
 .split {
@@ -778,6 +784,174 @@ main .years button {
   color: var(--ink);
 }
 
+input[type='number'] {
+  width: 5.5rem;
+  height: 2.25rem;
+  padding: 0 0.5rem 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: inherit;
+  font: inherit;
+}
+
+fieldset.stacked {
+  display: grid;
+}
+
+.clips {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100%;
+}
+
+.notices {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0 1.25rem;
+}
+
+.notices:not(:empty) {
+  padding-bottom: 0.75rem;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu [role='menu'] {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  display: grid;
+  min-width: 100%;
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--sheet);
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 20%);
+}
+
+.menu [role='menuitem'] {
+  justify-content: start;
+  border-color: transparent;
+  white-space: nowrap;
+}
+
+.notice-line {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--sheet), var(--accent) 12%);
+}
+
+.notice-line > button {
+  margin-left: auto;
+}
+
+.by-hand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem);
+  align-items: center;
+  gap: 1rem;
+}
+
+.by-hand input {
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1.5px dashed var(--body);
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.entries {
+  overflow: auto;
+  padding: 0.25rem 1.25rem 1rem;
+}
+
+.entries ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.entries h2 {
+  margin: 0.75rem 0 0.25rem;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto repeat(3, 2.25rem);
+  align-items: center;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.entry > .quiet {
+  padding: 0 0.75rem;
+  white-space: nowrap;
+}
+
+.entry .body {
+  display: flex;
+  justify-content: start;
+  align-items: start;
+  gap: 0.75rem;
+  padding: 0.75rem 0.5rem;
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+  text-align: left;
+}
+
+.entry .body svg {
+  flex: none;
+  margin-top: 0.15em;
+  color: var(--quiet);
+}
+
+.entry .text {
+  display: -webkit-box;
+  overflow: hidden;
+  max-width: 75ch;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.entry img {
+  max-width: 14rem;
+  max-height: 7rem;
+  border-radius: 6px;
+}
+
+main button.icon {
+  justify-content: center;
+  width: 2.25rem;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--quiet);
+}
+
+main button.icon:hover {
+  background: color-mix(in oklab, transparent, var(--ink) 8%);
+  color: inherit;
+}
+
+main button.icon[aria-pressed='true'] {
+  color: var(--accent);
+}
+
 /* Sits on the table like the sheet above it. */
 .strip {
   display: flex;
@@ -1022,6 +1196,10 @@ input[type='radio'].hue {
 }
 
 @media (max-width: 860px) {
+  .by-hand {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .split {
     grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   }

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ClipboardSettings } from '../bindings/ClipboardSettings'
+import type { ClipboardState } from '../bindings/ClipboardState'
 import type { Health } from '../bindings/Health'
-import { duration } from '../format'
+import { count, duration } from '../format'
 import { t } from '../messages'
 import { CheckPanel } from './CheckPanel'
 import { call } from '../service'
@@ -19,6 +21,7 @@ const accents = [
 export function SettingsPage(props: {
   settings: SettingsState['settings']
   error: SettingsState['error']
+  clipboard: ClipboardState
   onSave: SettingsState['save']
 }) {
   const { settings, error, onSave } = props
@@ -79,6 +82,13 @@ export function SettingsPage(props: {
               ))}
             </div>
           </fieldset>
+          <ClipboardFields
+            clipboard={settings.clipboard}
+            state={props.clipboard}
+            onSave={(clipboard) => {
+              onSave({ ...settings, clipboard })
+            }}
+          />
         </>
       )}
       <CheckPanel />
@@ -94,5 +104,115 @@ export function SettingsPage(props: {
         </section>
       )}
     </div>
+  )
+}
+
+function ClipboardFields(props: {
+  clipboard: ClipboardSettings
+  state: ClipboardState
+  onSave: (clipboard: ClipboardSettings) => void
+}) {
+  const { clipboard, state, onSave } = props
+  const confirm = useRef<HTMLDialogElement>(null)
+  return (
+    <fieldset className="stacked">
+      <legend>{t('settings.clipboard')}</legend>
+      <label>
+        <input
+          type="checkbox"
+          checked={clipboard.history}
+          onChange={(event) => {
+            // Turning it off removes every entry, so that is asked first.
+            if (!event.target.checked && state.entries > 0) confirm.current?.showModal()
+            else onSave({ ...clipboard, history: event.target.checked })
+          }}
+        />
+        {t('settings.clipboard.on')}
+      </label>
+      <dialog ref={confirm} aria-labelledby="stop-title">
+        <h2 id="stop-title">{t('settings.clipboard.off.title')}</h2>
+        <p>{t('settings.clipboard.off.help', { count: count(state.entries) })}</p>
+        <form method="dialog" className="actions">
+          <button>{t('action.cancel')}</button>
+          <button
+            className="danger"
+            onClick={() => {
+              onSave({ ...clipboard, history: false })
+            }}
+          >
+            {t('settings.clipboard.off.confirm')}
+          </button>
+        </form>
+      </dialog>
+      {clipboard.history && (
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={clipboard.persist}
+              onChange={(event) => {
+                onSave({ ...clipboard, persist: event.target.checked })
+              }}
+            />
+            {t('settings.clipboard.persist')}
+          </label>
+          <p className="quiet">{t('settings.clipboard.persist.help')}</p>
+          {clipboard.persist && state.storage === 'failed' && (
+            <p role="alert" className="error">
+              {t('settings.clipboard.unsaved')}
+            </p>
+          )}
+          <NumberField
+            label={t('settings.clipboard.days')}
+            range={[1, 365]}
+            value={clipboard.days}
+            onSave={(days) => {
+              onSave({ ...clipboard, days })
+            }}
+          />
+          <NumberField
+            label={t('settings.clipboard.items')}
+            range={[10, 2000]}
+            value={clipboard.items}
+            onSave={(items) => {
+              onSave({ ...clipboard, items })
+            }}
+          />
+          <p className="quiet">{t('settings.clipboard.apps')}</p>
+        </>
+      )}
+    </fieldset>
+  )
+}
+
+/** Saves a number once it is complete and allowed. */
+function NumberField(props: {
+  label: string
+  range: [number, number]
+  value: number
+  onSave: (value: number) => void
+}) {
+  const { range, value } = props
+  const [text, setText] = useState(String(value))
+  const [least, most] = range
+  return (
+    <label>
+      <input
+        type="number"
+        min={least}
+        max={most}
+        required
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+        }}
+        onBlur={(event) => {
+          const next = Number(text)
+          if (!event.target.checkValidity() || !Number.isInteger(next)) setText(String(value))
+          else if (next !== value) props.onSave(next)
+        }}
+      />
+      {props.label}
+    </label>
   )
 }

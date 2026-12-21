@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use orchard_core::clips::Hidden;
 use orchard_core::device::Link;
 use orchard_core::product;
 use orchard_core::protocol::{
@@ -22,6 +23,7 @@ use crate::diagnose::{System, diagnose};
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
+use crate::pasteboard::Pasteboard;
 
 const MAX_CLIENTS: usize = 32;
 const MAX_RUNNING: usize = 8;
@@ -35,6 +37,7 @@ pub struct App {
     pub hub: Arc<Hub>,
     pub importer: Arc<Importer>,
     pub gallery: Arc<Gallery>,
+    pub pasteboard: Arc<Pasteboard>,
 }
 
 /// Held for the life of the service so a second instance cannot start.
@@ -221,6 +224,7 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
         hub,
         importer,
         gallery,
+        ..
     } = app;
     match request {
         Request::Health => Ok(Reply::Health(hub.health())),
@@ -280,7 +284,10 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
 
 fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
     let App {
-        importer, gallery, ..
+        importer,
+        gallery,
+        pasteboard,
+        ..
     } = app;
     match request {
         Request::Browse { filter } => gallery.browse(&filter).map(Reply::Outline),
@@ -294,7 +301,8 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::Pieces { udid, key } => gallery.pieces(&udid, &key).map(Reply::Pieces),
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {
-            app.hub.save_settings(&settings).map(|()| Reply::Done)
+            app.hub.save_settings(&settings)?;
+            pasteboard.configure().map(|()| Reply::Done)
         }
         Request::Scan { udid } => importer.rescan(&udid).map(|()| Reply::Done),
         Request::AddArchive { path } => importer.add_archive(&path).map(Reply::Archive),
@@ -313,6 +321,25 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::ResumeImport { job } => importer.resume(job).map(|()| Reply::Done),
         Request::CancelImport { job } => importer.cancel(job).map(|()| Reply::Done),
         Request::RetryFailed { job } => importer.retry_failed(job).map(|()| Reply::Done),
+        Request::Clips {
+            search,
+            offset,
+            limit,
+        } => pasteboard.page(&search.0, offset, limit).map(Reply::Clips),
+        Request::AddClip { text } => pasteboard.add_text(text.0).map(|()| Reply::Done),
+        Request::CopyClip { id } => pasteboard.copy(id).map(|()| Reply::Done),
+        Request::ClipText { id } => pasteboard
+            .text(id)
+            .map(|text| Reply::ClipText(Hidden(text))),
+        Request::ClipPicture { id } => pasteboard
+            .picture(id)
+            .map(|picture| Reply::ClipPicture(Hidden(picture))),
+        Request::PinClip { id, on } => pasteboard.pin(id, on).map(|()| Reply::Done),
+        Request::RemoveClip { id } => pasteboard.remove(id).map(|()| Reply::Done),
+        Request::ClearClips => pasteboard.clear().map(|()| Reply::Done),
+        Request::SetPrivate { on, minutes } => {
+            pasteboard.set_private(on, minutes).map(|()| Reply::Done)
+        }
         Request::Failures { job } => importer.failures(job).map(Reply::Failures),
         _ => Err(Failure {
             code: ErrorCode::BadRequest,

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop/src-tauri", "crates/orchard-core", "crates/orchard-usb", "crates/orchard-service"]
+members = ["apps/desktop/src-tauri", "crates/orchard-clipboard", "crates/orchard-core", "crates/orchard-usb", "crates/orchard-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,12 +9,13 @@ rust-version = "1.96"
 publish = false
 
 [workspace.dependencies]
+orchard-clipboard = { path = "crates/orchard-clipboard" }
 orchard-core = { path = "crates/orchard-core" }
 orchard-service = { path = "crates/orchard-service" }
 orchard-usb = { path = "crates/orchard-usb" }
 anyhow = "1"
 async-trait = "0.1"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

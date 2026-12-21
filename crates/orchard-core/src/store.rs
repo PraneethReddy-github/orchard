@@ -54,6 +54,31 @@ pub struct Settings {
     pub theme: Theme,
     /// Accent hue in degrees, 0 to 359.
     pub accent_hue: u16,
+    pub clipboard: ClipboardSettings,
+}
+
+/// Nothing on the clipboard is looked at unless `history` is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ClipboardSettings {
+    pub history: bool,
+    /// Keep the history on disk, so that it survives a restart.
+    pub persist: bool,
+    /// Entries older than this go away.
+    pub days: u16,
+    pub items: u16,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            history: false,
+            persist: false,
+            days: 7,
+            items: 200,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -61,6 +86,7 @@ impl Default for Settings {
         Self {
             theme: Theme::System,
             accent_hue: 335,
+            clipboard: ClipboardSettings::default(),
         }
     }
 }
@@ -69,6 +95,12 @@ impl Settings {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.accent_hue > 359 {
             return Err("accent_hue must be between 0 and 359");
+        }
+        if !(1..=365).contains(&self.clipboard.days) {
+            return Err("clipboard days must be between 1 and 365");
+        }
+        if !(10..=2000).contains(&self.clipboard.items) {
+            return Err("clipboard items must be between 10 and 2000");
         }
         Ok(())
     }
@@ -136,25 +168,34 @@ impl Store {
     }
 
     pub fn settings(&self) -> Result<Settings, StoreError> {
+        Ok(self.value("app")?.unwrap_or_default())
+    }
+
+    /// A small stored value of one part of the service.
+    pub fn value<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> Result<Option<T>, StoreError> {
         let raw: Option<String> = self
             .db
-            .query_row("SELECT value FROM setting WHERE key = 'app'", [], |r| {
+            .query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
-        Ok(raw
-            .map(|r| serde_json::from_str(&r))
-            .transpose()?
-            .unwrap_or_default())
+        Ok(raw.map(|r| serde_json::from_str(&r)).transpose()?)
+    }
+
+    pub fn set_value(&self, key: &str, value: &impl Serialize) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, &serde_json::to_string(value)?],
+        )?;
+        Ok(())
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<(), StoreError> {
-        self.db.execute(
-            "INSERT INTO setting (key, value) VALUES ('app', ?1)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [serde_json::to_string(settings)?],
-        )?;
-        Ok(())
+        self.set_value("app", settings)
     }
 
     /// Rewrites an unchanged record at most every five minutes to spare the disk.
@@ -236,6 +277,7 @@ mod tests {
         let wanted = Settings {
             theme: Theme::Dark,
             accent_hue: 20,
+            ..Settings::default()
         };
         Store::open(&path).unwrap().save_settings(&wanted).unwrap();
         assert_eq!(Store::open(&path).unwrap().settings().unwrap(), wanted);

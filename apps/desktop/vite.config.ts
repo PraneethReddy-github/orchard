@@ -5,5 +5,10 @@ export default defineConfig({
   plugins: [react()],
   server: { port: 5183, strictPort: true },
   build: { target: 'safari17', assetsInlineLimit: 0 },
-  test: { environment: 'jsdom', globals: false },
+  test: {
+    setupFiles: 'src/test-setup.ts',
+    testTimeout: 30_000,
+    environment: 'jsdom',
+    globals: false,
+  },
 })

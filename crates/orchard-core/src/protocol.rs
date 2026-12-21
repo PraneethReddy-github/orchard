@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Asset, Filter, Outline, Piece};
+use crate::clips::{Clip, Hidden};
 use crate::copy::OnConflict;
 use crate::device::{Facts, Link, Trust};
 use crate::store::{
@@ -94,6 +95,45 @@ pub enum Request {
         key: String,
         size: PictureSize,
     },
+    /// Part of the clipboard history. At most 200 entries are returned.
+    Clips {
+        #[cfg_attr(test, ts(as = "String"))]
+        search: Hidden,
+        offset: usize,
+        limit: usize,
+    },
+    /// Adds text that the user pasted into the app by hand.
+    AddClip {
+        #[cfg_attr(test, ts(as = "String"))]
+        text: Hidden,
+    },
+    /// Puts an entry on the clipboard of this computer.
+    CopyClip {
+        id: i64,
+    },
+    /// The whole text of an entry, for desktops where only a window can copy.
+    ClipText {
+        id: i64,
+    },
+    /// A small JPEG of an image entry.
+    ClipPicture {
+        id: i64,
+    },
+    PinClip {
+        id: i64,
+        on: bool,
+    },
+    RemoveClip {
+        id: i64,
+    },
+    /// Removes every entry that is not pinned.
+    ClearClips,
+    /// While it is on, the clipboard is not looked at and nothing of it is shared.
+    SetPrivate {
+        on: bool,
+        /// Ends by itself after this time.
+        minutes: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +178,10 @@ pub enum Reply {
     Picture {
         path: String,
     },
+    Clips(Vec<Clip>),
+    ClipText(#[cfg_attr(test, ts(as = "String"))] Hidden),
+    /// Base64, because clipboard contents are never written to the cache.
+    ClipPicture(#[cfg_attr(test, ts(as = "String"))] Hidden),
     Done,
 }
 
@@ -152,6 +196,8 @@ pub enum ErrorCode {
     UnknownArchive,
     NotScanned,
     NoPicture,
+    UnknownClip,
+    ClipboardUnavailable,
     ArchiveUnavailable,
     DeviceGone,
     DeviceTimeout,
@@ -228,6 +274,53 @@ pub struct Snapshot {
     pub connected: Vec<ConnectedDevice>,
     pub remembered: Vec<RememberedDevice>,
     pub imports: Imports,
+    pub clipboard: ClipboardState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ClipboardAccess {
+    #[default]
+    Starting,
+    Full,
+    /// The reason is written for a person.
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// Where the history is kept right now, whatever the settings ask for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardStorage {
+    #[default]
+    Memory,
+    Disk,
+    /// The settings ask for a file that cannot be used, so only memory holds the history.
+    Failed,
+}
+
+/// Never holds any content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ClipboardState {
+    pub access: ClipboardAccess,
+    pub private: Option<Private>,
+    pub entries: u64,
+    /// How many of the entries are pinned.
+    pub pinned: u64,
+    pub storage: ClipboardStorage,
+    /// Changes whenever a list of entries would look different.
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Private {
+    /// Unix milliseconds. Absent if it stays on until somebody turns it off.
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

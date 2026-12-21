@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::catalog::{Filter, Place};
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
@@ -14,6 +15,7 @@ use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
 use tokio::task::JoinSet;
@@ -43,15 +45,19 @@ impl Service {
         let importer =
             Importer::new(hub.clone(), bus.clone(), store.clone(), dir.join("scratch")).unwrap();
         let gallery = Gallery::new(
-            store,
+            store.clone(),
             importer.clone(),
             dir.join("pictures"),
             dir.join("scratch"),
         );
+        let no_display = || Err(ClipboardError::Unavailable(Reason::NoDisplay));
+        let file = dir.join("clips.db");
+        let pasteboard = Pasteboard::new(hub.clone(), store, file, Box::new(no_display)).unwrap();
         let app = App {
             hub: hub.clone(),
             importer: importer.clone(),
             gallery,
+            pasteboard,
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();
         let socket = dir.join("sock");

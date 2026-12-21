@@ -13,6 +13,8 @@ const TAB = "\uE004";
 const ENTER = "\uE007";
 const ESCAPE = "\uE00C";
 const SHIFT = "shift";
+const CONTROL = "\uE009";
+const BACKSPACE = "\uE003";
 
 /** A Live Photo, a picture and whatever else a scene needs. */
 function camera(more) {
@@ -53,7 +55,7 @@ const scenes = {
   async second({ start }) {
     const app = await start({ devices: [phone, tablet], size: small });
     await app.sees("Mara’s iPhone");
-    await app.run(`document.querySelectorAll('.tab')[2].click()`);
+    await app.run(`document.querySelectorAll('.tab')[3].click()`);
     await app.sees("Not offered by this device");
     await app.shoot("tablet-1366-light");
     assert.match(
@@ -75,8 +77,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    // Photos, the device, Settings, then the only action.
-    for (let i = 0; i < 4; i++) await app.press(TAB);
+    // Photos, Clipboard, the device, Settings, then the only action.
+    for (let i = 0; i < 5; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -95,7 +97,7 @@ const scenes = {
     await app.click("Ask to trust this computer");
     await app.sees("Declined");
     await app.shoot("declined-720-light");
-    await app.run(`document.querySelectorAll('.tab')[2].click()`);
+    await app.run(`document.querySelectorAll('.tab')[3].click()`);
     await app.sees("Enter the passcode");
     await app.shoot("locked-720-light");
   },
@@ -271,6 +273,126 @@ const scenes = {
     await app.pick(1);
     await app.sees("On the device");
     await app.shoot("photos-selected-720-light");
+  },
+
+  async clipboard({ start }) {
+    const app = await start({ devices: [phone], size: small });
+    await app.click("Clipboard");
+    await app.sees("Nothing is read until you turn this on");
+    await app.shoot("clipboard-off-1366-light");
+    app.copy("copied before it was wanted");
+    await app.click("Keep a history");
+    await app.sees("Copy something in any program");
+    const line = "Fährt der Zug um 9:40? 🚆\nGleis 7, Wagen 12";
+    await until("the first entry", () => {
+      app.copy(line);
+      return app.text().then((text) => text.includes("Gleis 7"));
+    });
+    app.copy("https://example.org/tickets?ref=4711");
+    await app.sees("example.org");
+    const [picture] = Object.values(pictures("p", 1));
+    app.copy(picture, "image/jpeg");
+    await app.paints(1, ".entry img");
+    app.copy(
+      Array(12).fill("A longer paragraph that needs several lines.").join(" "),
+    );
+    await app.sees("A longer paragraph");
+    assert.ok(!(await app.text()).includes("copied before"));
+    await app.run(`[...document.querySelectorAll('.entry')]
+      .find((e) => e.innerText.includes('example.org'))
+      .querySelector('[aria-label=Pin]').click()`);
+    await until("a pinned entry", () =>
+      app.run(`document.querySelectorAll('.pinned').length === 1`),
+    );
+    await app.shoot("clipboard-1366-light");
+    // Another program can paste what is chosen here.
+    await app.run(`[...document.querySelectorAll('.entry .body')]
+      .find((e) => e.innerText.includes('Gleis 7')).click()`);
+    await until("the copied text", () => app.pasted() === line);
+    // Search ignores case beyond ASCII, and waits until the typing stops.
+    await app.run(`document.querySelector('.tools input').focus()`);
+    for (const key of "FÄHRT") await app.press(key);
+    await until("only the matching entry", async () => {
+      const text = await app.text();
+      return text.includes("Gleis 7") && !text.includes("example.org");
+    });
+    await app.press(CONTROL, "a");
+    await app.press(BACKSPACE);
+    await app.sees("example.org");
+    // Removing an entry hands the focus to the next one.
+    await app.run(`[...document.querySelectorAll('.entry')]
+      .find((e) => e.innerText.includes('A longer paragraph'))
+      .querySelector('[aria-label=Remove]').click()`);
+    await until("the entry to go and the focus to move", () =>
+      app.run(`!document.body.innerText.includes('A longer paragraph')
+        && document.activeElement.closest('.entry') !== null`),
+    );
+    // A menu opens on a click, not on an arrow key, and Escape closes it.
+    await app.click("Private mode");
+    await app.sees("Until I end it");
+    await app.shoot("clipboard-menu-1366-light");
+    await app.press(ESCAPE);
+    assert.ok(!(await app.text()).includes("Until I end it"));
+    await app.click("Private mode");
+    await app.click("For 60 minutes");
+    await app.sees("Private mode until");
+    await until("the focus on the button that took its place", () =>
+      app.run(`document.activeElement.innerText === 'End private mode'`),
+    );
+    app.copy("not for the history");
+    await app.shoot("clipboard-private-1366-light", { moving: true });
+    assert.ok(!(await app.text()).includes("not for the history"));
+    await app.click("End private mode");
+    await until("the focus back on the menu", () =>
+      app.run(`document.activeElement.innerText === 'Private mode'`),
+    );
+    await app.click("Clear history…");
+    await app.sees("Pinned entries stay");
+    await app.shoot("clipboard-clear-1366-light");
+    await app.click("Clear history");
+    await until("only the pinned entry", () =>
+      app.run(`document.querySelectorAll('.entry').length === 1`),
+    );
+  },
+
+  async window_only({ start }) {
+    const app = await start({
+      devices: [phone],
+      size: narrow,
+      headless: true,
+    });
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Keep what I copy");
+    await app.sees("Also after a restart");
+    await app.shoot("settings-clipboard-720-dark");
+    await app.click("Clipboard");
+    await app.sees("cannot watch the clipboard on this desktop");
+    assert.ok(!(await app.text()).includes("WAYLAND_DISPLAY"));
+    // Nothing can be read, so private mode is not offered.
+    assert.ok(!(await app.text()).includes("Private mode"));
+    await app.request("add_clip", { text: "Pasted by hand" });
+    await app.sees("Pasted by hand");
+    // The time stays in the row of its entry, even in a narrow window.
+    assert.ok(
+      await app.run(`(() => {
+        const row = document.querySelector('.entry').getBoundingClientRect();
+        const time = document.querySelector('.entry > .quiet').getBoundingClientRect();
+        return time.top >= row.top && time.bottom <= row.bottom && time.height < 40;
+      })()`),
+      "the time left its row",
+    );
+    await app.shoot("clipboard-by-hand-720-dark");
+    await app.click("Copy: Pasted by hand");
+    await until("the copied text", () => app.pasted() === "Pasted by hand");
+    // Turning the history off says first that everything goes.
+    await app.click("Settings");
+    await app.click("Keep what I copy");
+    await app.sees("This removes the one entry for good");
+    await app.shoot("settings-clipboard-off-720-dark");
+    await app.click("Stop and remove");
+    await app.click("Clipboard");
+    await app.sees("Nothing is read until you turn this on");
   },
 
   async restart({ start }) {

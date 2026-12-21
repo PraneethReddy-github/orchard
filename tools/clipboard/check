@@ -1,0 +1,106 @@
+#!/bin/sh
+# Runs the clipboard tests that need a display, inside the container and never against
+# the desktop's own clipboard: sway (Wayland with data-control), Xvfb (X11), weston
+# (Wayland without it) and no display at all. Pass phase names to run a subset:
+#   wayland x11 weston none loss
+set -u
+if [ "${1:-}" != --inside ]; then
+  root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+  exec "$root/tools/dev/run" /work/tools/clipboard/check --inside "$@"
+fi
+shift
+phases=${*:-wayland x11 weston none loss}
+cd /work || exit 1
+
+cargo test -q -j4 -p orchard-clipboard --target-dir target/test --test display --no-run || exit 1
+bin=$(ls -t target/test/debug/deps/display-* | grep -v '\.d$' | head -n 1)
+[ -x "$bin" ] || { echo "FAIL  no test binary"; exit 1; }
+
+mkdir -m700 -p /tmp/rt
+export XDG_RUNTIME_DIR=/tmp/rt WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+failed=0
+
+show() { grep -E '^test |^test result' "$1"; grep -A8 panicked "$1"; }
+
+report() { # name status
+  if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi
+}
+
+wait_for() { # file seconds
+  n=0
+  while [ ! -e "$1" ] && [ "$n" -lt $(($2 * 10)) ]; do sleep 0.1; n=$((n + 1)); done
+  [ -e "$1" ]
+}
+
+# check NAME FILTER ENV...: the tests insist that NAME matches what was prepared.
+check() {
+  name=$1; filter=$2; shift 2
+  env "$@" ORCHARD_CLIPBOARD_ENV="$name" "$bin" --ignored --test-threads=1 "$filter" >"/tmp/out-$name" 2>&1
+  status=$?
+  show "/tmp/out-$name"
+  report "$name" $status
+}
+
+# The tests start from sway's own `exec`, so they see the compositor's environment.
+sway_session() { # name filter
+  name=$1
+  rm -f "/tmp/status-$name"
+  cat > "/tmp/run-$name.sh" <<SCRIPT
+#!/bin/sh
+ORCHARD_CLIPBOARD_ENV=$name "$bin" --ignored --test-threads=1 $2 > /tmp/out-$name 2>&1
+echo \$? > /tmp/status-$name
+swaymsg exit >/dev/null 2>&1
+SCRIPT
+  chmod +x "/tmp/run-$name.sh"
+  printf 'xwayland disable\nexec /tmp/run-%s.sh\n' "$name" > "/tmp/sway-$name.conf"
+  sway -c "/tmp/sway-$name.conf" > "/tmp/sway-$name.log" 2>&1 &
+  pid=$!
+  if wait_for "/tmp/status-$name" 90; then
+    status=$(cat "/tmp/status-$name")
+    show "/tmp/out-$name"
+  else
+    status=1; echo "no result from $name"; cat "/tmp/sway-$name.log"
+  fi
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  report "$name" "$status"
+}
+
+xvfb_start() { # display
+  Xvfb ":$1" -noreset -screen 0 320x200x24 -nolisten tcp >"/tmp/xvfb-$1.log" 2>&1 &
+  xpid=$!
+  wait_for "/tmp/.X11-unix/X$1" 20 && return 0
+  echo "FAIL  Xvfb did not start"; cat "/tmp/xvfb-$1.log"; failed=1; return 1
+}
+
+for phase in $phases; do
+  case $phase in
+    wayland) sway_session wayland 'wayland::' ;;
+    x11)
+      if xvfb_start 99; then
+        check x11 'x11::' -u WAYLAND_DISPLAY DISPLAY=:99
+        check unreachable-wayland a_broken_wayland WAYLAND_DISPLAY=no-such-socket DISPLAY=:99
+        kill $xpid; wait $xpid 2>/dev/null
+      fi ;;
+    weston)
+      weston --backend=headless --renderer=pixman --socket=wl-weston >/tmp/weston.log 2>&1 &
+      wpid=$!
+      if wait_for /tmp/rt/wl-weston 20; then
+        check weston weston_without -u DISPLAY WAYLAND_DISPLAY=wl-weston
+      else
+        echo "FAIL  weston did not start"; cat /tmp/weston.log; failed=1
+      fi
+      kill $wpid 2>/dev/null; wait $wpid 2>/dev/null ;;
+    none)
+      check none no_display -u DISPLAY -u WAYLAND_DISPLAY
+      check unreachable-x11 unreachable_displays -u WAYLAND_DISPLAY DISPLAY=:77 ;;
+    loss)
+      # Each of these ends its own display, so they get one of their own.
+      if xvfb_start 98; then
+        check x11-loss x11_display_loss -u WAYLAND_DISPLAY DISPLAY=:98
+        kill $xpid 2>/dev/null; wait $xpid 2>/dev/null
+      fi
+      sway_session wayland-loss wayland_display_loss ;;
+    *) echo "unknown phase $phase"; failed=1 ;;
+  esac
+done
+exit $failed

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use orchard_core::clips::{Clip, ClipKind, Hidden};
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::paths::Paths;
@@ -82,6 +83,17 @@ enum Command {
     Retry { import: i64 },
     /// Show why files of an import failed.
     Failures { import: i64 },
+    /// Show the clipboard history, pinned entries first.
+    Clips {
+        /// Only entries that contain this text.
+        search: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Put an entry of the history on the clipboard again.
+    Copy { entry: i64 },
+    /// Stop looking at the clipboard: `on`, `off` or a number of minutes.
+    Private { state: PrivateFor },
     /// Check an archive against its own records. Works offline and without the service.
     Verify {
         folder: PathBuf,
@@ -89,6 +101,28 @@ enum Command {
         #[arg(long)]
         quick: bool,
     },
+}
+
+#[derive(Clone, Copy)]
+enum PrivateFor {
+    On,
+    Off,
+    Minutes(u32),
+}
+
+impl std::str::FromStr for PrivateFor {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            _ => match text.parse() {
+                Ok(minutes) if minutes > 0 => Ok(Self::Minutes(minutes)),
+                _ => Err("use on, off or a number of minutes"),
+            },
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -196,6 +230,36 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
             if started == Started::ScanIncomplete {
                 return Ok(ExitCode::from(2));
             }
+        }
+        Command::Clips { search, limit } => {
+            let request = Request::Clips {
+                search: Hidden(search.unwrap_or_default()),
+                offset: 0,
+                limit,
+            };
+            let Reply::Clips(clips) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&clips)?;
+            } else if clips.is_empty() {
+                println!("No entries.");
+            } else {
+                for clip in &clips {
+                    println!("{}  {}", clip.id, clip_text(clip));
+                }
+            }
+        }
+        Command::Copy { entry } => {
+            client.call(Request::CopyClip { id: entry }).await?;
+        }
+        Command::Private { state } => {
+            let (on, minutes) = match state {
+                PrivateFor::Off => (false, None),
+                PrivateFor::On => (true, None),
+                PrivateFor::Minutes(minutes) => (true, Some(minutes)),
+            };
+            client.call(Request::SetPrivate { on, minutes }).await?;
         }
         Command::Imports => {
             let jobs = snapshot(&mut client).await?.imports.jobs;
@@ -541,6 +605,24 @@ fn library_text(library: &Library) -> String {
     text
 }
 
+/// One line, without anything that could steer a terminal.
+fn clip_text(clip: &Clip) -> String {
+    let what = match clip.kind {
+        ClipKind::Image => format!("[picture, {} bytes]", clip.bytes),
+        _ => {
+            let kept = clip.preview.chars().filter(|c| !steers(*c));
+            kept.map(|c| if c.is_control() { ' ' } else { c })
+                .take(100)
+                .collect()
+        }
+    };
+    if clip.pinned {
+        format!("{what}  (pinned)")
+    } else {
+        what
+    }
+}
+
 fn job_text(job: &JobSummary) -> String {
     let state = match job.state {
         JobState::Queued => "queued",
@@ -570,8 +652,27 @@ fn conceal_job(mut job: JobSummary) -> JobSummary {
 }
 
 fn print_json(value: &impl Serialize) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string(value)?);
+    println!("{}", json_line(value)?);
     Ok(())
+}
+
+/// Characters that can steer a terminal or reorder the text around them: the C1 controls
+/// and the bidirectional ones. JSON gets them as escapes, so the line stays as it is.
+fn steers(c: char) -> bool {
+    matches!(c, '\u{80}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn json_line(value: &impl Serialize) -> anyhow::Result<String> {
+    let mut line = String::new();
+    for c in serde_json::to_string(value)?.chars() {
+        if steers(c) {
+            line.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            line.push(c);
+        }
+    }
+    Ok(line)
 }
 
 fn conceal(snapshot: &mut Snapshot) {
@@ -649,5 +750,45 @@ fn print_devices(snapshot: &Snapshot) {
     }
     for device in &snapshot.remembered {
         println!("remembered: {}  {}", device.name, device.udid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(preview: &str) -> Clip {
+        Clip {
+            id: 1,
+            kind: ClipKind::Text,
+            preview: preview.into(),
+            bytes: 0,
+            origin: Some("Ph\u{85}one".into()),
+            at: 0,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn nothing_that_steers_a_terminal_comes_out() {
+        let nasty = "a\u{9b}31m b\u{202e}cd\u{2066}\u{85}\nline\u{1b}[2J";
+        let plain = clip_text(&clip(nasty));
+        assert_eq!(plain, "a31m bcd line [2J");
+        let json = json_line(&vec![clip(nasty)]).unwrap();
+        assert!(json.is_ascii(), "{json}");
+        assert!(
+            json.contains("a\\u009b31m b\\u202ecd\\u2066\\u0085"),
+            "{json}"
+        );
+        assert!(json.contains("Ph\\u0085one"), "{json}");
+        // Still the same text for whoever reads the JSON.
+        let back: Vec<Clip> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back[0].preview, nasty);
+    }
+
+    #[test]
+    fn ordinary_text_is_left_alone() {
+        let json = json_line(&vec![clip("Grüße 👋")]).unwrap();
+        assert!(json.contains("Grüße 👋"), "{json}");
     }
 }

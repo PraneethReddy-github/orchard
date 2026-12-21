@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
@@ -10,6 +11,7 @@ use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
 use std::os::unix::fs::MetadataExt;
@@ -55,15 +57,19 @@ impl Fixture {
         )
         .unwrap();
         let gallery = Gallery::new(
-            store,
+            store.clone(),
             importer.clone(),
             dir.path().join("pictures"),
             dir.path().join("scratch"),
         );
+        let no_display = || Err(ClipboardError::Unavailable(Reason::NoDisplay));
+        let file = dir.path().join("clips.db");
+        let pasteboard = Pasteboard::new(hub.clone(), store, file, Box::new(no_display)).unwrap();
         let app = App {
             hub: hub.clone(),
             importer,
             gallery,
+            pasteboard,
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))
             .unwrap()
@@ -528,6 +534,7 @@ async fn requests_are_validated() {
     let settings = Settings {
         theme: Theme::Dark,
         accent_hue: 900,
+        ..Settings::default()
     };
     let error = client.call(Request::SaveSettings { settings }).await;
     assert!(matches!(error, Err(ClientError::Refused(e)) if e.code == ErrorCode::BadRequest));

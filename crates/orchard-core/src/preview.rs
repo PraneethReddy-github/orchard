@@ -101,6 +101,12 @@ pub fn render(source: &Path, side: u32) -> Result<Vec<u8>, PreviewError> {
     encode(&picture, side)
 }
 
+/// Shrinks a picture that is in memory already.
+pub fn small(bytes: &[u8], side: u32) -> Result<Vec<u8>, PreviewError> {
+    let picture = decode(Cursor::new(bytes))?.ok_or(PreviewError::Unsupported)?;
+    encode(&picture, side)
+}
+
 /// Returns nothing if the contents are of no kind that is decoded here.
 fn decode(input: impl io::BufRead + Seek) -> Result<Option<DynamicImage>, PreviewError> {
     let mut reader = ImageReader::new(input).with_guessed_format()?;

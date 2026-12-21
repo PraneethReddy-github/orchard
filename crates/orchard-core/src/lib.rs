@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod catalog;
+pub mod clips;
 pub mod copy;
 pub mod device;
 pub mod media;

@@ -6,7 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust, mask};
 use orchard_core::product;
-use orchard_core::protocol::{Bus, ConnectedDevice, ErrorCode, Failure, Health, Imports, Snapshot};
+use orchard_core::protocol::{
+    Bus, ClipboardState, ConnectedDevice, ErrorCode, Failure, Health, Imports, Snapshot,
+};
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -64,6 +66,7 @@ struct State {
     bus: Bus,
     sessions: BTreeMap<String, Session>,
     imports: Imports,
+    clipboard: ClipboardState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -94,6 +97,7 @@ impl Hub {
             connected: Vec::new(),
             remembered: remembered.clone(),
             imports: Imports::default(),
+            clipboard: ClipboardState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -105,6 +109,7 @@ impl Hub {
                 bus: Bus::Starting,
                 sessions: BTreeMap::new(),
                 imports: Imports::default(),
+                clipboard: ClipboardState::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -130,6 +135,12 @@ impl Hub {
     }
 
     /// For changes to remembered devices that were made directly in the store.
+    pub fn set_clipboard(&self, clipboard: ClipboardState) {
+        let mut state = self.lock();
+        state.clipboard = clipboard;
+        self.publish(&state);
+    }
+
     pub fn reload_remembered(&self) {
         let mut state = self.lock();
         self.reload(&mut state);
@@ -459,6 +470,7 @@ impl Hub {
                 connected,
                 remembered: state.remembered.clone(),
                 imports: state.imports.clone(),
+                clipboard: state.clipboard.clone(),
             };
             if *current == next {
                 return false;

@@ -2,6 +2,7 @@
 import type { ArchiveRecord } from "./ArchiveRecord";
 import type { Asset } from "./Asset";
 import type { Check } from "./Check";
+import type { Clip } from "./Clip";
 import type { Failed } from "./Failed";
 import type { Health } from "./Health";
 import type { Outline } from "./Outline";
@@ -11,4 +12,4 @@ import type { Snapshot } from "./Snapshot";
 import type { Started } from "./Started";
 import type { Trust } from "./Trust";
 
-export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "done" };
+export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "clips", "data": Array<Clip> } | { "kind": "clip_text", "data": string } | { "kind": "clip_picture", "data": string } | { "kind": "done" };

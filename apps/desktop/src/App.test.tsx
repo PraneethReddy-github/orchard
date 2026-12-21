@@ -28,7 +28,14 @@ vi.mock('@tauri-apps/api/core', () => ({
     const answer = bridge.answers?.[args?.request.method ?? '']
     if (answer) return answer()
     if (args?.request.method === 'settings') {
-      return Promise.resolve({ kind: 'settings', data: { theme: 'light', accent_hue: 335 } })
+      return Promise.resolve({
+        kind: 'settings',
+        data: {
+          theme: 'light',
+          accent_hue: 335,
+          clipboard: { history: false, persist: false, days: 7, items: 200 },
+        },
+      })
     }
     return Promise.resolve({ kind: 'done' })
   },
@@ -94,6 +101,14 @@ function importing(imports: Imports, ...devices: ConnectedDevice[]): Service {
     connected: devices,
     remembered: [],
     imports,
+    clipboard: {
+      access: { state: 'full' },
+      private: null,
+      entries: 0,
+      pinned: 0,
+      storage: 'memory',
+      revision: 0,
+    },
   }
   return { state: 'connected', snapshot }
 }

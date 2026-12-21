@@ -30,7 +30,7 @@ const EARLY: Duration = Duration::from_secs(5);
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Service {
     Connecting,
-    Connected { snapshot: Snapshot },
+    Connected { snapshot: Box<Snapshot> },
     Lost { message: String },
 }
 
@@ -200,7 +200,12 @@ async fn watch(app: &AppHandle, paths: &Paths) -> Result<std::convert::Infallibl
     let mut updates = Client::connect(&paths.socket()).await?.subscribe().await?;
     loop {
         let snapshot = updates.next().await?;
-        publish(app, Service::Connected { snapshot });
+        publish(
+            app,
+            Service::Connected {
+                snapshot: Box::new(snapshot),
+            },
+        );
     }
 }
 

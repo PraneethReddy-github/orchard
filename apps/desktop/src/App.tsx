@@ -1,9 +1,16 @@
-import { DeviceMobileIcon, DeviceTabletIcon, GearSixIcon, ImagesIcon } from '@phosphor-icons/react'
+import {
+  ClipboardTextIcon,
+  DeviceMobileIcon,
+  DeviceTabletIcon,
+  GearSixIcon,
+  ImagesIcon,
+} from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import type { ConnectedDevice } from './bindings/ConnectedDevice'
 import { t } from './messages'
 import { useService } from './service'
 import { useSettings } from './settings'
+import { ClipboardPage } from './ui/ClipboardPage'
 import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
 import { firstPhotos, PhotosPage } from './ui/PhotosPage'
@@ -11,7 +18,7 @@ import { SettingsPage } from './ui/SettingsPage'
 import { TransferStrip } from './ui/TransferStrip'
 import { TrustBadge } from './ui/TrustBadge'
 
-type Page = 'device' | 'photos' | 'settings'
+type Page = 'device' | 'photos' | 'clipboard' | 'settings'
 
 export function App() {
   const service = useService()
@@ -61,6 +68,16 @@ export function App() {
             <ImagesIcon aria-hidden size={22} />
             {t('nav.photos')}
           </button>
+          <button
+            className="tab"
+            aria-current={page === 'clipboard'}
+            onClick={() => {
+              setPage('clipboard')
+            }}
+          >
+            <ClipboardTextIcon aria-hidden size={22} />
+            {t('nav.clipboard')}
+          </button>
           {snapshot.connected.length === 0 && (
             <button
               className="tab"
@@ -99,7 +116,12 @@ export function App() {
       </header>
       <main>
         {page === 'settings' ? (
-          <SettingsPage settings={settings} error={error} onSave={save} />
+          <SettingsPage
+            settings={settings}
+            error={error}
+            clipboard={snapshot.clipboard}
+            onSave={save}
+          />
         ) : page === 'photos' ? (
           <PhotosPage
             snapshot={snapshot}
@@ -108,6 +130,8 @@ export function App() {
               setPhotos((before) => ({ ...before, ...change }))
             }}
           />
+        ) : page === 'clipboard' ? (
+          <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
         ) : device ? (
           <DevicePage
             key={device.udid}
