@@ -52,6 +52,14 @@ const snapshot: Snapshot = {
   },
   desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
   upkeep: { replicas: [], folders: {} },
+  wireless: {
+    state: { state: 'off' },
+    phones: [],
+    request: null,
+    shared: null,
+    exchanges: [],
+    folder: '/home/me/Downloads/Orchard',
+  },
   imports: {
     archives: [{ id: 'archive', path: '/archive' }],
     reachable: true,

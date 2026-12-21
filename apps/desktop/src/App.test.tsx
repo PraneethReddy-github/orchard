@@ -122,6 +122,14 @@ function importing(imports: Imports, ...devices: ConnectedDevice[]): Service {
     },
     desktop: { no_tray: true, no_shortcuts: false, no_notifications: false },
     upkeep: { replicas: [], folders: {} },
+    wireless: {
+      state: { state: 'off' },
+      phones: [],
+      request: null,
+      shared: null,
+      exchanges: [],
+      folder: '/home/me/Downloads/Orchard',
+    },
   }
   return { state: 'connected', snapshot }
 }

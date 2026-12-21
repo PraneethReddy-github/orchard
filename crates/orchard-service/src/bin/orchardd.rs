@@ -8,12 +8,14 @@ use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
 use orchard_service::desktop::{Desktop, refresh_session_entry};
+use orchard_service::exchange::Exchange;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
+use orchard_service::wireless::Wireless;
 use orchard_usb::UsbBus;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -38,7 +40,7 @@ fn main() -> anyhow::Result<()> {
         // Library internals may print device identifiers, so only Orchard logs by default.
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("ORCHARD_LOG").unwrap_or_else(|_| {
-                "off,orchard_core=info,orchard_usb=info,orchard_service=info,orchardd=info".into()
+                "off,orchard_core=info,orchard_usb=info,orchard_service=info,orchard_gateway=info,orchardd=info".into()
             }),
         )
         .init();
@@ -74,12 +76,27 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     };
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let keeper = Keeper::new(hub.clone(), store.clone())?;
+    let exchange = Exchange::new(
+        hub.clone(),
+        store.clone(),
+        pasteboard.clone(),
+        paths.received.clone(),
+    )?;
+    let tailscale = std::env::var_os("ORCHARD_TAILSCALE").unwrap_or_else(|| "tailscale".into());
+    let wireless = Wireless::new(
+        &hub,
+        exchange.clone(),
+        paths.certificate(),
+        tailscale.into(),
+    );
     let app = App {
         hub: hub.clone(),
         importer: importer.clone(),
         gallery,
         pasteboard: pasteboard.clone(),
         keeper: keeper.clone(),
+        exchange,
+        retry_wireless: wireless.retry(),
         autostart: paths.autostart.clone(),
     };
     let listener = server::bind(&paths.socket(), lock)?;
@@ -95,6 +112,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = importer.clone().run() => {}
         () = hub.clone().run() => {}
         () = pasteboard.clone().run() => {}
+        () = wireless.run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}

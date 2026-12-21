@@ -2,9 +2,10 @@
 import type { ClipboardSettings } from "./ClipboardSettings";
 import type { DesktopSettings } from "./DesktopSettings";
 import type { Theme } from "./Theme";
+import type { WirelessSettings } from "./WirelessSettings";
 
 export type Settings = { theme: Theme, 
 /**
  * Accent hue in degrees, 0 to 359.
  */
-accent_hue: number, clipboard: ClipboardSettings, desktop: DesktopSettings, };
+accent_hue: number, clipboard: ClipboardSettings, desktop: DesktopSettings, wireless: WirelessSettings, };

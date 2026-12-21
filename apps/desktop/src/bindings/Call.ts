@@ -2,6 +2,7 @@
 import type { Filter } from "./Filter";
 import type { OnConflict } from "./OnConflict";
 import type { PictureSize } from "./PictureSize";
+import type { Rights } from "./Rights";
 import type { Selection } from "./Selection";
 import type { Settings } from "./Settings";
 
@@ -21,4 +22,4 @@ displace: boolean, } } | { "method": "stop_upkeep", "params": { id: string, } } 
 /**
  * Ends by itself after this time.
  */
-minutes: number | null, } });
+minutes: number | null, } } | { "method": "pairing_code" } | { "method": "answer_phone", "params": { request: number, rights: Rights | null, } } | { "method": "change_phone", "params": { id: string, name: string, rights: Rights, } } | { "method": "remove_phone", "params": { id: string, } } | { "method": "share_clipboard", "params": { minutes: number | null, } } | { "method": "share_clip", "params": { id: number, } } | { "method": "send_files", "params": { phone: string, paths: Array<string>, } } | { "method": "answer_offer", "params": { id: string, accept: boolean, } } | { "method": "remove_exchange", "params": { id: string, } } | { "method": "retry_wireless" });

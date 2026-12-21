@@ -367,6 +367,78 @@ impl Pasteboard {
         })
     }
 
+    /// Puts something from a phone on the clipboard, and into the history if there is one.
+    pub fn receive(&self, body: ClipBody, origin: &str) -> Result<(), &'static str> {
+        let clipboard = lock(&self.inner).clipboard.clone();
+        let written = clipboard.map(|clipboard| clipboard.write(&content_of(body.clone()), false));
+        let mut held = match written {
+            Some(Ok(held)) => Some(held),
+            Some(Err(error)) => {
+                tracing::info!(%error, "something from a phone was not put on the clipboard");
+                None
+            }
+            None => None,
+        };
+        let is_copied = held.is_some();
+        let is_kept = {
+            let clips = self.fresh();
+            // Asked only now, because private mode may have started meanwhile.
+            let is_kept = lock(&self.inner).is_watching()
+                && match clips.add(&body, Some(origin), now()) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::info!(%error, "something from a phone was not kept");
+                        false
+                    }
+                };
+            if is_kept {
+                self.expire(&clips);
+                self.counted(&clips);
+            }
+            is_kept
+        };
+        if is_copied {
+            std::mem::swap(&mut lock(&self.inner).held, &mut held);
+        }
+        // The previous content is given up only here, outside of the locks.
+        drop(held);
+        self.publish();
+        if is_copied || is_kept {
+            Ok(())
+        } else {
+            Err("The clipboard of the computer cannot be changed from here.")
+        }
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        lock(&self.inner).private.is_some()
+    }
+
+    /// What is on the clipboard now, for a phone that may see it.
+    pub fn current(&self) -> Result<Option<ClipBody>, &'static str> {
+        let clipboard = {
+            let inner = lock(&self.inner);
+            if inner.private.is_some() {
+                return Err("Private mode is on at the computer.");
+            }
+            inner.clipboard.clone()
+        };
+        let clipboard = clipboard.ok_or("The clipboard of the computer cannot be read.")?;
+        let found = clipboard.read(LIMIT).map_err(|error| {
+            tracing::info!(%error, "the clipboard could not be read for a phone");
+            "The clipboard of the computer cannot be read."
+        })?;
+        // The other program may have taken a while to answer.
+        if lock(&self.inner).private.is_some() {
+            return Err("Private mode is on at the computer.");
+        }
+        match found {
+            Some(found) if found.sensitive => Err("What is copied is marked as secret."),
+            Some(found) => Ok(body_of(found.content)),
+            None => Ok(None),
+        }
+    }
+
     /// Makes an entry available to every other program.
     pub fn copy(&self, id: i64) -> Result<(), Failure> {
         let body = self.body(id)?;
@@ -420,7 +492,7 @@ impl Pasteboard {
         self.change(|clips| clips.clear(false).map_err(storage))
     }
 
-    fn body(&self, id: i64) -> Result<ClipBody, Failure> {
+    pub(crate) fn body(&self, id: i64) -> Result<ClipBody, Failure> {
         let body = self.fresh().body(id).map_err(storage)?;
         body.ok_or_else(unknown)
     }

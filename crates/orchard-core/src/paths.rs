@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::product::SLUG;
+use crate::product::{NAME, SLUG};
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -14,6 +14,8 @@ pub struct Paths {
     pub runtime: PathBuf,
     /// Entries here are started with the session.
     pub autostart: PathBuf,
+    /// Files from phones go here unless the user chooses another folder.
+    pub received: PathBuf,
 }
 
 impl Paths {
@@ -29,6 +31,7 @@ impl Paths {
         // Without a per-user runtime directory there is no safe place for the socket.
         let runtime = absolute("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))?;
+        let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
         Ok(Self {
             data: absolute("XDG_DATA_HOME")
                 .unwrap_or_else(|| home.join(".local/share"))
@@ -37,9 +40,8 @@ impl Paths {
                 .unwrap_or_else(|| home.join(".cache"))
                 .join(SLUG),
             runtime: runtime.join(SLUG),
-            autostart: absolute("XDG_CONFIG_HOME")
-                .unwrap_or_else(|| home.join(".config"))
-                .join("autostart"),
+            received: usual_folder(&home, &config),
+            autostart: config.join("autostart"),
         })
     }
 
@@ -49,6 +51,7 @@ impl Paths {
             cache: root.join("cache"),
             runtime: root.join("run"),
             autostart: root.join("autostart"),
+            received: root.join("received"),
         }
     }
 
@@ -69,6 +72,11 @@ impl Paths {
         self.data.join("clips.db")
     }
 
+    /// A private place for the certificate of the connection for phones.
+    pub fn certificate(&self) -> PathBuf {
+        self.data.join("certificate")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("service.sock")
     }
@@ -87,5 +95,41 @@ impl Paths {
 
     pub fn lock(&self) -> PathBuf {
         self.runtime.join("service.lock")
+    }
+}
+
+/// `Downloads/Orchard`, wherever this desktop keeps its downloads.
+fn usual_folder(home: &Path, config: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="));
+    let named = line.map(|value| value.trim().trim_matches('"'));
+    let downloads = named.and_then(|value| match value.strip_prefix("$HOME/") {
+        Some(rest) => Some(home.join(rest)),
+        None => Some(PathBuf::from(value)).filter(|path| path.is_absolute()),
+    });
+    downloads
+        .unwrap_or_else(|| home.join("Downloads"))
+        .join(NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn received_files_go_to_the_downloads_of_this_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/me");
+        let usual = |text: &str| {
+            std::fs::write(dir.path().join("user-dirs.dirs"), text).unwrap();
+            usual_folder(home, dir.path())
+        };
+        assert_eq!(usual(""), home.join("Downloads/Orchard"));
+        let line = "# a comment\nXDG_DOWNLOAD_DIR=\"$HOME/Hämtat\"\n";
+        assert_eq!(usual(line), home.join("Hämtat/Orchard"));
+        let line = "XDG_DOWNLOAD_DIR=\"/data/new\"";
+        assert_eq!(usual(line), Path::new("/data/new/Orchard"));
     }
 }

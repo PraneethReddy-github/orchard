@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop/src-tauri", "crates/orchard-clipboard", "crates/orchard-core", "crates/orchard-usb", "crates/orchard-service"]
+members = ["apps/desktop/src-tauri", "crates/orchard-clipboard", "crates/orchard-core", "crates/orchard-gateway", "crates/orchard-usb", "crates/orchard-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 orchard-clipboard = { path = "crates/orchard-clipboard" }
+orchard-gateway = { path = "crates/orchard-gateway" }
 orchard-core = { path = "crates/orchard-core" }
 orchard-service = { path = "crates/orchard-service" }
 orchard-usb = { path = "crates/orchard-usb" }

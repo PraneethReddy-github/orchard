@@ -15,12 +15,13 @@ use orchard_core::protocol::{
     Call, ConnectedDevice, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine,
 };
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
 use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
+use crate::exchange::Exchange;
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
@@ -41,6 +42,9 @@ pub struct App {
     pub gallery: Arc<Gallery>,
     pub pasteboard: Arc<Pasteboard>,
     pub keeper: Arc<Keeper>,
+    pub exchange: Arc<Exchange>,
+    /// Makes the connection for phones try again.
+    pub retry_wireless: Arc<Notify>,
     /// Where the desktop looks for programs to start with the session.
     pub autostart: PathBuf,
 }
@@ -358,6 +362,35 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .map(|(files, more)| Reply::Displaced { files, more }),
         Request::Restore { id, run, path } => {
             app.keeper.restore(&id, &run, &path).map(|()| Reply::Done)
+        }
+        Request::PairingCode => {
+            let (code, until) = app.exchange.pairing_code()?;
+            Ok(Reply::PairingCode { code, until })
+        }
+        Request::AnswerPhone { request, rights } => app
+            .exchange
+            .answer_phone(request, rights)
+            .map(|()| Reply::Done),
+        Request::ChangePhone { id, name, rights } => app
+            .exchange
+            .change_phone(&id, &name, rights)
+            .map(|()| Reply::Done),
+        Request::RemovePhone { id } => app.exchange.remove_phone(&id).map(|()| Reply::Done),
+        Request::ShareClipboard { minutes } => {
+            app.exchange.share_clipboard(minutes).map(|()| Reply::Done)
+        }
+        Request::ShareClip { id } => app.exchange.share_clip(id).map(|()| Reply::Done),
+        Request::SendFiles { phone, paths } => app
+            .exchange
+            .send_files(&phone, &paths)
+            .map(|()| Reply::Done),
+        Request::AnswerOffer { id, accept } => {
+            app.exchange.answer_offer(&id, accept).map(|()| Reply::Done)
+        }
+        Request::RemoveExchange { id } => app.exchange.remove_exchange(&id).map(|()| Reply::Done),
+        Request::RetryWireless => {
+            app.retry_wireless.notify_one();
+            Ok(Reply::Done)
         }
         Request::StartImport {
             udid,

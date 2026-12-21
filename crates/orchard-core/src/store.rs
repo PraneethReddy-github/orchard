@@ -13,6 +13,7 @@ use crate::device::Facts;
 
 mod imports;
 mod upkeep;
+mod wireless;
 
 pub use imports::{
     ArchiveRecord, Failed, Item, ItemState, JobState, JobSummary, Library, Selection, WaitFor,
@@ -24,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_imports.sql"),
     include_str!("../migrations/0003_catalog.sql"),
     include_str!("../migrations/0004_upkeep.sql"),
+    include_str!("../migrations/0005_wireless.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +60,7 @@ pub struct Settings {
     pub accent_hue: u16,
     pub clipboard: ClipboardSettings,
     pub desktop: DesktopSettings,
+    pub wireless: WirelessSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +83,71 @@ impl Default for DesktopSettings {
             shortcuts: false,
             start_with_session: false,
         }
+    }
+}
+
+/// Nothing listens on the network unless `on` is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct WirelessSettings {
+    pub on: bool,
+    pub route: Route,
+    pub port: u16,
+    /// Where files from phones go. Absent for the usual place.
+    pub folder: Option<String>,
+}
+
+/// Where the name and the certificate that a phone trusts come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Route {
+    #[default]
+    Tailscale,
+    /// Files in PEM format for a name that leads to this computer.
+    Own {
+        host: String,
+        certificate: String,
+        key: String,
+    },
+}
+
+impl Default for WirelessSettings {
+    fn default() -> Self {
+        Self {
+            on: false,
+            route: Route::Tailscale,
+            port: 8473,
+            folder: None,
+        }
+    }
+}
+
+impl WirelessSettings {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.port < 1024 {
+            return Err("The port must be 1024 or higher.");
+        }
+        let absolute = |path: &str| Path::new(path).is_absolute();
+        if self.folder.as_deref().is_some_and(|f| !absolute(f)) {
+            return Err("The folder for received files needs a full path.");
+        }
+        if let Route::Own {
+            host,
+            certificate,
+            key,
+        } = &self.route
+        {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+            if host.is_empty() || host.len() > 253 || !host.chars().all(plain) {
+                return Err("The name must look like computer.example.org.");
+            }
+            if !absolute(certificate) || !absolute(key) {
+                return Err("Choose the files with the certificate and its key.");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -114,6 +182,7 @@ impl Default for Settings {
             accent_hue: 335,
             clipboard: ClipboardSettings::default(),
             desktop: DesktopSettings::default(),
+            wireless: WirelessSettings::default(),
         }
     }
 }
@@ -129,7 +198,7 @@ impl Settings {
         if !(10..=2000).contains(&self.clipboard.items) {
             return Err("clipboard items must be between 10 and 2000");
         }
-        Ok(())
+        self.wireless.validate()
     }
 }
 

@@ -8,6 +8,7 @@ use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
 use orchard_service::client::{Client, ClientError, Updates};
+use orchard_service::exchange::Exchange;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -67,13 +68,17 @@ impl Fixture {
         let file = dir.path().join("clips.db");
         let pasteboard =
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
-        let keeper = Keeper::new(hub.clone(), store).unwrap();
+        let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
+        let received = dir.path().join("received");
+        let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
         let app = App {
             hub: hub.clone(),
             importer,
             gallery,
             pasteboard,
             keeper,
+            exchange,
+            retry_wireless: Arc::default(),
             autostart: dir.path().join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))

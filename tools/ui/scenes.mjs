@@ -1,6 +1,8 @@
 /** Checks each device state in the real app and keeps a screenshot of it. */
 import assert from "node:assert/strict";
-import { readdir, rename, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import https from "node:https";
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { phone, tablet } from "./devices.mjs";
 import { App, until } from "./driver.mjs";
@@ -77,8 +79,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    // Photos, Clipboard, Storage, the device, Settings, then the only action.
-    for (let i = 0; i < 6; i++) await app.press(TAB);
+    // Photos, Clipboard, Storage, Send & receive, the device, Settings, then the only action.
+    for (let i = 0; i < 7; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -269,6 +271,9 @@ const scenes = {
     await app.click("Photos");
     await app.sees("41 items");
     await app.paints(3);
+    // Every tab has its place in a narrow window.
+    const right = `Math.max(...[...document.querySelectorAll('.tab')].map((t) => t.getBoundingClientRect().right))`;
+    assert.ok(await app.run(`${right} <= innerWidth`));
     await app.shoot("photos-720-light");
     await app.pick(1);
     await app.sees("On the device");
@@ -411,6 +416,102 @@ const scenes = {
     await app.click("Storage");
     await app.sees("1 moved aside.");
     await app.shoot("storage-updated-1366-dark");
+  },
+
+  async phones({ start }) {
+    const files = { "Itinerary Lisbon.pdf": Buffer.alloc(48_000, 7) };
+    const app = await start({ devices: [], size: small, files });
+    await app.click("Send & receive");
+    await app.sees("Nothing is reachable until you switch this on");
+    await app.shoot("phones-off-1366-light");
+    await app.click("Switch on");
+    await app.sees("Tailscale is not installed");
+    await app.shoot("phones-problem-1366-light");
+
+    const [certificate, key] = ["phone.crt", "phone.key"].map((f) =>
+      join(app.home, f),
+    );
+    execFileSync("openssl", [
+      ...["req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"],
+      ...["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", "/CN=localhost"],
+      ...["-addext", "subjectAltName=DNS:localhost"],
+      ...["-keyout", key, "-out", certificate],
+    ]);
+    const settings = (await app.request("settings")).data;
+    const route = { kind: "own", host: "localhost", certificate, key };
+    const port = 18473;
+    settings.wireless = { ...settings.wireless, on: true, route, port };
+    await app.request("save_settings", { settings });
+    await app.sees("iPhones will refuse this certificate");
+    const ca = await readFile(certificate);
+    let access;
+    const phone = (method, path, body) =>
+      new Promise((done, failed) => {
+        const request = https.request(
+          `https://localhost:${port}/v1/${path}`,
+          {
+            method,
+            ca,
+            headers: {
+              "content-type": "application/json",
+              ...(access && { authorization: `Bearer ${access}` }),
+            },
+          },
+          async (answer) => {
+            const chunks = await answer.toArray();
+            done(JSON.parse(Buffer.concat(chunks).toString()));
+          },
+        );
+        request.on("error", failed);
+        request.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
+      });
+
+    await app.click("Connect a phone…");
+    await app.sees("Create the shortcut that knows this computer");
+    await app.shoot("phones-guide-1366-light");
+    await app.click("Make a code");
+    await app.sees("works once");
+    const code = await app.run(`document.querySelector('output').innerText`);
+    await app.run(`document.querySelector('.code').scrollIntoView()`);
+    await app.shoot("phones-code-1366-light");
+    await app.click("Close");
+    const asking = phone("POST", "pair", { code, name: "Mara’s iPhone" });
+    await app.sees("Allow “Mara’s iPhone”?");
+    await app.shoot("phones-question-1366-light");
+    await app.click("Allow");
+    access = (await asking).token;
+    assert.ok(access);
+    await app.sees("Never used its access yet");
+
+    const names = "IMG_2041.HEIC\nIMG_2042.HEIC\nLetter.pdf";
+    const { offer } = await phone("POST", "offers", { names });
+    await app.sees("waits for your answer");
+    const paths = [join(app.home, "Itinerary Lisbon.pdf")];
+    const sent = await app.cli("send", "--phone", "mara’s iphone", ...paths);
+    assert.equal(sent.code, 0, sent.out);
+    assert.match((await app.cli("phones")).out, /0 of 1 files to Mara/);
+    await app.sees("can be fetched until");
+    await app.click("Share for 15 minutes");
+    await app.sees("Phones can fetch whatever is on the clipboard");
+    await app.shoot("phones-1366-light");
+    await app.click("Accept");
+    await app.sees("accepted, waiting for the phone");
+    for (const [index, size] of [9e5, 7e5, 4e4].entries()) {
+      const path = `offers/${offer}/files/${index + 1}`;
+      const answer = await phone("PUT", path, Buffer.alloc(size, index));
+      assert.equal(answer.state, "done");
+    }
+    await app.sees("received");
+    const { folder } = (await app.request("snapshot")).data.wireless;
+    assert.deepEqual((await readdir(folder)).sort(), names.split("\n"));
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Send & receive");
+    // Another setting was saved by the window, and the route was not touched.
+    const kept = (await app.request("settings")).data.wireless.route;
+    assert.deepEqual(kept, route);
+    await app.run(`document.querySelector('.phone summary').click()`);
+    await app.shoot("phones-1366-dark");
   },
 
   async desktop({ start }) {

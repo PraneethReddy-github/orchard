@@ -20,6 +20,33 @@ export function chooseFolder(): Promise<string | null> {
   return invoke<string | null>('choose_folder')
 }
 
+/** Resolves to null when the dialog was closed without a choice. */
+export function chooseFiles(many: boolean): Promise<string[] | null> {
+  return invoke<string[] | null>('choose_files', { many })
+}
+
+/** Reports files that are dropped on the window, with the place in it. */
+export function useDroppedFiles(take: (paths: string[], x: number, y: number) => void) {
+  const latest = useRef(take)
+  useEffect(() => {
+    latest.current = take
+  })
+  useEffect(() => {
+    const stop = listen<{ paths: string[]; position: { x: number; y: number } }>(
+      'tauri://drag-drop',
+      ({ payload: { paths, position } }) => {
+        const scale = window.devicePixelRatio
+        if (paths.length > 0) latest.current(paths, position.x / scale, position.y / scale)
+      },
+    )
+    return () => {
+      void stop.then((unlisten) => {
+        unlisten()
+      })
+    }
+  }, [])
+}
+
 /** Opens a saved original in another program, or shows it in the file manager. */
 export function openSaved(archive: string, path: string, reveal: boolean): Promise<null> {
   return invoke<null>('open_saved', { archive, path, reveal })

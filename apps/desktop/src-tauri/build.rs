@@ -5,6 +5,7 @@ fn main() {
             "call",
             "current",
             "choose_folder",
+            "choose_files",
             "open_saved",
             "wanted_page",
         ]),

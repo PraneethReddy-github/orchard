@@ -81,29 +81,50 @@ async fn call(paths: State<'_, Paths>, request: Request) -> Result<Reply, Failur
 #[tauri::command]
 async fn choose_folder(window: tauri::Window) -> Result<Option<String>, Failure> {
     let (send, chosen) = tokio::sync::oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(&window)
-        .pick_folder(move |folder| {
-            let _ = send.send(folder);
+    let dialog = window.dialog().file().set_parent(&window);
+    dialog.pick_folder(move |folder| {
+        let _ = send.send(folder);
+    });
+    let folder = chosen.await.map_err(|_| no_dialog())?;
+    folder.map(text_of).transpose()
+}
+
+/// Returns nothing if the person closed the dialog.
+#[tauri::command]
+async fn choose_files(window: tauri::Window, many: bool) -> Result<Option<Vec<String>>, Failure> {
+    let (send, chosen) = tokio::sync::oneshot::channel();
+    let dialog = window.dialog().file().set_parent(&window);
+    if many {
+        dialog.pick_files(move |files| {
+            let _ = send.send(files);
         });
+    } else {
+        dialog.pick_file(move |file| {
+            let _ = send.send(file.map(|file| vec![file]));
+        });
+    }
+    let files = chosen.await.map_err(|_| no_dialog())?;
+    files
+        .map(|files| files.into_iter().map(text_of).collect())
+        .transpose()
+}
+
+fn no_dialog() -> Failure {
+    Failure {
+        code: ErrorCode::Internal,
+        message: "The dialog could not be opened.".into(),
+    }
+}
+
+fn text_of(path: tauri_plugin_dialog::FilePath) -> Result<String, Failure> {
     let failed = |message: String| Failure {
         code: ErrorCode::Internal,
         message,
     };
-    let folder = chosen
-        .await
-        .map_err(|_| failed("The folder dialog could not be opened.".into()))?;
-    let Some(folder) = folder else {
-        return Ok(None);
-    };
-    let path = folder.into_path().map_err(|e| failed(e.to_string()))?;
-    let path = path
-        .into_os_string()
+    let path = path.into_path().map_err(|e| failed(e.to_string()))?;
+    path.into_os_string()
         .into_string()
-        .map_err(|_| failed("The name of that folder is not valid text.".into()))?;
-    Ok(Some(path))
+        .map_err(|_| failed("That name is not valid text.".into()))
 }
 
 /// Opens a saved original in its usual program, or shows it in the file manager.
@@ -314,6 +335,7 @@ fn main() {
             call,
             current,
             choose_folder,
+            choose_files,
             open_saved,
             wanted_page
         ])

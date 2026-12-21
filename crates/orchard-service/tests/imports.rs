@@ -14,6 +14,7 @@ use orchard_core::protocol::{
 };
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::client::{Client, ClientError, Updates};
+use orchard_service::exchange::Exchange;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -57,13 +58,17 @@ impl Service {
         let file = dir.join("clips.db");
         let pasteboard =
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
-        let keeper = Keeper::new(hub.clone(), store).unwrap();
+        let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
+        let received = dir.join("received");
+        let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
         let app = App {
             hub: hub.clone(),
             importer: importer.clone(),
             gallery,
             pasteboard,
             keeper,
+            exchange,
+            retry_wireless: Arc::default(),
             autostart: dir.join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();

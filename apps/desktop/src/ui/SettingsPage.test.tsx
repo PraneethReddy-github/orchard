@@ -12,6 +12,7 @@ const settings: Settings = {
   accent_hue: 335,
   clipboard: { history: true, persist: true, days: 7, items: 200 },
   desktop: { tray: true, notifications: true, shortcuts: false, start_with_session: false },
+  wireless: { on: false, route: { kind: 'tailscale' }, port: 8473, folder: null },
 }
 const desktop = { no_tray: false, no_shortcuts: false, no_notifications: false }
 const state: ClipboardState = {

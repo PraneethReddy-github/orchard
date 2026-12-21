@@ -1,6 +1,6 @@
 //! The tray icon, notifications, global shortcuts and the start with the session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,8 +14,8 @@ use futures::StreamExt;
 use ksni::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use orchard_core::product;
-use orchard_core::protocol::Snapshot;
-use orchard_core::store::{DesktopSettings, JobState, JobSummary, WaitFor};
+use orchard_core::protocol::{ExchangeState, Snapshot};
+use orchard_core::store::{JobState, JobSummary, Settings, WaitFor};
 use tokio::sync::{mpsc, watch};
 use zbus::Variant;
 
@@ -54,17 +54,18 @@ enum Part {
 enum Page {
     Last,
     Clipboard,
+    Phones,
 }
 
 pub struct Desktop {
     hub: Arc<Hub>,
     pasteboard: Arc<Pasteboard>,
-    settings: watch::Receiver<DesktopSettings>,
+    settings: watch::Receiver<Settings>,
 }
 
 impl Desktop {
     pub fn new(hub: Arc<Hub>, pasteboard: Arc<Pasteboard>) -> Self {
-        let settings = hub.desktop_settings();
+        let settings = hub.settings_changes();
         Self {
             hub,
             pasteboard,
@@ -121,8 +122,10 @@ fn open_window(page: Page) {
     let program = std::env::current_exe().map(|own| own.with_file_name("orchard-desktop"));
     let started = program.and_then(|program| {
         let mut command = tokio::process::Command::new(program);
-        if page == Page::Clipboard {
-            command.args(["--page", "clipboard"]);
+        match page {
+            Page::Last => {}
+            Page::Clipboard => drop(command.args(["--page", "clipboard"])),
+            Page::Phones => drop(command.args(["--page", "phones"])),
         }
         command
             .stdin(Stdio::null())
@@ -261,13 +264,13 @@ fn status(snapshot: &Snapshot) -> String {
 
 async fn show_tray(
     mut snapshots: watch::Receiver<Snapshot>,
-    mut settings: watch::Receiver<DesktopSettings>,
+    mut settings: watch::Receiver<Settings>,
     tell: mpsc::UnboundedSender<Event>,
 ) {
     let mut shown: Option<(ksni::Handle<Tray>, Tray)> = None;
     let mut has_failed = false;
     loop {
-        let wanted = settings.borrow_and_update().tray;
+        let wanted = settings.borrow_and_update().desktop.tray;
         let next = Tray::new(&snapshots.borrow_and_update(), tell.clone());
         let mut lost = false;
         match &mut shown {
@@ -327,6 +330,15 @@ struct Notice {
     important: bool,
     /// About a wait, so it is taken back once that is over.
     waits: bool,
+    page: Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Subject {
+    Job(i64),
+    /// A phone that asks for access.
+    Request(u32),
+    Exchange(String),
 }
 
 /// What a job in this state is worth telling.
@@ -336,6 +348,7 @@ fn notice_for(job: &JobSummary) -> Option<Notice> {
         body: body.into(),
         important: true,
         waits: true,
+        page: Page::Last,
     };
     match (job.state, job.waiting_for) {
         (JobState::Done, _) => Some(Notice {
@@ -343,6 +356,7 @@ fn notice_for(job: &JobSummary) -> Option<Notice> {
             body: format!("{} files imported and verified.", job.imported),
             important: false,
             waits: false,
+            page: Page::Last,
         }),
         (JobState::Incomplete, _) => Some(Notice {
             title: "Import finished, some files are missing",
@@ -352,6 +366,7 @@ fn notice_for(job: &JobSummary) -> Option<Notice> {
             ),
             important: true,
             waits: false,
+            page: Page::Last,
         }),
         (JobState::Waiting, Some(WaitFor::Drive | WaitFor::RightDrive)) => Some(wait(
             "Import is waiting for its drive",
@@ -369,43 +384,109 @@ fn notice_for(job: &JobSummary) -> Option<Notice> {
     }
 }
 
-/// What is worth an interruption between two states of the same imports, by job.
-fn news(before: &[JobSummary], after: &[JobSummary]) -> Vec<(i64, Notice)> {
-    let changed = after.iter().filter(|job| {
-        let old = before.iter().find(|old| old.id == job.id);
-        old.is_some_and(|old| old.state != job.state || old.waiting_for != job.waiting_for)
-    });
-    changed
-        .filter_map(|job| Some((job.id, notice_for(job)?)))
-        .collect()
+/// Everything in this state that is worth telling.
+fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
+    let jobs = now.imports.jobs.iter();
+    let mut found: Vec<_> = jobs
+        .filter_map(|job| Some((Subject::Job(job.id), notice_for(job)?)))
+        .collect();
+    let wireless = &now.wireless;
+    found.extend(wireless.request.iter().map(|asking| {
+        let notice = Notice {
+            title: "A phone asks for access",
+            body: format!(
+                "“{}” wants to connect. Answer in Orchard.",
+                plain(&asking.name)
+            ),
+            important: true,
+            waits: true,
+            page: Page::Phones,
+        };
+        (Subject::Request(asking.request), notice)
+    }));
+    for exchange in wireless.exchanges.iter().filter(|e| e.incoming) {
+        let phone = wireless.phones.iter().find(|p| p.id == exchange.phone);
+        let phone = phone.map_or("A phone".into(), |p| plain(&p.name));
+        let files = match exchange.files {
+            1 => "1 file".into(),
+            count => format!("{count} files"),
+        };
+        let (title, body) = match exchange.state {
+            ExchangeState::Waiting => (
+                "A phone wants to send files",
+                format!("{phone} has {files} for this computer. Answer in Orchard."),
+            ),
+            ExchangeState::Done => ("Files received", format!("{files} from {phone}.")),
+            _ => continue,
+        };
+        let waits = exchange.state == ExchangeState::Waiting;
+        let notice = Notice {
+            title,
+            body,
+            important: waits,
+            waits,
+            page: Page::Phones,
+        };
+        found.push((Subject::Exchange(exchange.id.clone()), notice));
+    }
+    found
 }
 
-/// When each job last told about each wait.
+/// Names come from outside, and some desktops read markup in notifications.
+fn plain(name: &str) -> String {
+    name.replace(['<', '>', '&'], " ")
+}
+
+/// What is worth an interruption between two states.
+fn news(before: &Snapshot, after: &Snapshot) -> Vec<(Subject, Notice)> {
+    let old = matters(before);
+    let is_known = |subject: &Subject, notice: &Notice| match subject {
+        // Whatever ended before this service started is no news.
+        Subject::Job(id) => before.imports.jobs.iter().any(|job| job.id == *id),
+        Subject::Exchange(id) => {
+            notice.waits || before.wireless.exchanges.iter().any(|e| e.id == *id)
+        }
+        Subject::Request(_) => true,
+    };
+    let is_told = |subject: &Subject, notice: &Notice| {
+        old.iter()
+            .any(|(s, n)| s == subject && n.title == notice.title)
+    };
+    let mut found = matters(after);
+    found.retain(|(subject, notice)| is_known(subject, notice) && !is_told(subject, notice));
+    found
+}
+
+/// When each wait was told last.
 #[derive(Default)]
-struct Told(HashMap<(i64, &'static str), Instant>);
+struct Told(HashMap<(Subject, &'static str), Instant>);
 
 impl Told {
-    /// The same wait of the same job is told again only after a while. Until when to hold
+    /// The same wait for the same thing is told again only after a while. Until when to hold
     /// it back, if it is too early.
-    fn too_early(&self, job: i64, notice: &Notice, now: Instant) -> Option<Instant> {
-        let last = self.0.get(&(job, notice.title))?;
+    fn too_early(&self, about: &Subject, notice: &Notice, now: Instant) -> Option<Instant> {
+        let last = self.0.get(&(about.clone(), notice.title))?;
         Some(*last + QUIET).filter(|due| notice.waits && *due > now)
     }
 
-    fn note(&mut self, job: i64, notice: &Notice, now: Instant) {
-        self.0.insert((job, notice.title), now);
+    fn note(&mut self, about: Subject, notice: &Notice, now: Instant) {
+        // Jobs and phones come and go, and only recent waits matter.
+        self.0.retain(|_, at| now.duration_since(*at) < QUIET);
+        if notice.waits {
+            self.0.insert((about, notice.title), now);
+        }
     }
 }
 
 async fn tell_news(
     mut snapshots: watch::Receiver<Snapshot>,
-    mut settings: watch::Receiver<DesktopSettings>,
+    mut settings: watch::Receiver<Settings>,
     tell: mpsc::UnboundedSender<Event>,
 ) {
-    let mut before = snapshots.borrow_and_update().imports.jobs.clone();
+    let mut before = snapshots.borrow_and_update().clone();
     let mut told = Told::default();
-    // Waits that were held back, by job, with the time to tell them if they still last.
-    let mut late: HashMap<i64, Instant> = HashMap::new();
+    // Waits that were held back, with the time to tell them if they still last.
+    let mut late: HashMap<Subject, Instant> = HashMap::new();
     let mut bubbles: Option<Bubbles> = None;
     loop {
         let clicked = async {
@@ -423,15 +504,15 @@ async fn tell_news(
         };
         tokio::select! {
             () = is_late => {}
-            () = clicked => {
-                let _ = tell.send(Event::Open(Page::Last));
+            page = clicked => {
+                let _ = tell.send(Event::Open(page));
                 continue;
             }
             changed = settings.changed() => {
                 if changed.is_err() {
                     return;
                 }
-                if !settings.borrow_and_update().notifications {
+                if !settings.borrow_and_update().desktop.notifications {
                     let _ = tell.send(Event::Missing(Part::Notifications, false));
                 }
                 continue;
@@ -440,33 +521,37 @@ async fn tell_news(
                 return;
             },
         }
-        let after = snapshots.borrow_and_update().imports.jobs.clone();
+        let after = snapshots.borrow_and_update().clone();
         let mut notices = news(&before, &after);
         before = after;
+        let present = matters(&before);
         let now = Instant::now();
-        late.retain(|id, at| {
-            let job = before.iter().find(|job| job.id == *id);
-            let Some(notice) = job.and_then(notice_for).filter(|n| n.waits) else {
+        late.retain(|subject, at| {
+            let lasting = present.iter().find(|(s, n)| s == subject && n.waits);
+            let Some(lasting) = lasting else {
                 return false;
             };
             let is_due = *at <= now;
-            if is_due && notices.iter().all(|(job, _)| job != id) {
-                notices.push((*id, notice));
+            if is_due && notices.iter().all(|(s, _)| s != subject) {
+                notices.push(lasting.clone());
             }
             !is_due
         });
         if let Some(bubbles) = &mut bubbles {
-            bubbles.take_back(&before).await;
+            bubbles.take_back(&present).await;
         }
-        if !settings.borrow().notifications {
+        if !settings.borrow().desktop.notifications {
             continue;
         }
-        for (job, notice) in notices {
-            if bubbles.as_ref().is_some_and(|b| b.still_says(job, &notice)) {
+        for (about, notice) in notices {
+            if bubbles
+                .as_ref()
+                .is_some_and(|b| b.still_says(&about, &notice))
+            {
                 continue;
             }
-            if let Some(due) = told.too_early(job, &notice, now) {
-                late.insert(job, due);
+            if let Some(due) = told.too_early(&about, &notice, now) {
+                late.insert(about, due);
                 continue;
             }
             let shown = async {
@@ -474,13 +559,13 @@ async fn tell_news(
                     bubbles = Some(Bubbles::connect().await?);
                 }
                 match &mut bubbles {
-                    Some(bubbles) => bubbles.show(job, &notice).await,
+                    Some(bubbles) => bubbles.show(&about, &notice).await,
                     None => Ok(()),
                 }
             }
             .await;
             match &shown {
-                Ok(()) => told.note(job, &notice, now),
+                Ok(()) => told.note(about, &notice, now),
                 Err(error) => {
                     tracing::info!(%error, "a notification could not be shown");
                     bubbles = None;
@@ -498,10 +583,9 @@ struct Bubbles {
     clicks: zbus::proxy::SignalStream<'static>,
     /// The program that shows them. Another one, after a restart, counts from the start.
     owner: Option<String>,
-    /// The desktop tells every program about every click.
-    shown: HashSet<u32>,
-    /// By job.
-    waits: HashMap<i64, (u32, &'static str)>,
+    /// What a click opens. The desktop tells every program about every click.
+    shown: HashMap<u32, Page>,
+    waits: HashMap<Subject, (u32, &'static str)>,
 }
 
 impl Bubbles {
@@ -514,27 +598,27 @@ impl Bubbles {
             bus,
             clicks,
             owner: None,
-            shown: HashSet::new(),
+            shown: HashMap::new(),
             waits: HashMap::new(),
         })
     }
 
     /// Resolves with the next click on a notification of this service.
-    async fn clicked(&mut self) {
+    async fn clicked(&mut self) -> Page {
         while let Some(click) = self.clicks.next().await {
             if sender_of(&click) != self.owner {
                 continue;
             }
             let action = click.body().deserialize::<(u32, String)>();
-            if action.is_ok_and(|(id, _)| self.shown.remove(&id)) {
-                return;
+            if let Some(page) = action.ok().and_then(|(id, _)| self.shown.remove(&id)) {
+                return page;
             }
         }
         // The connection is gone. The next notification notices that.
         std::future::pending().await
     }
 
-    async fn show(&mut self, job: i64, notice: &Notice) -> zbus::Result<()> {
+    async fn show(&mut self, about: &Subject, notice: &Notice) -> zbus::Result<()> {
         let hints = HashMap::from([
             ("desktop-entry", Variant::from(product::APP_ID)),
             ("urgency", Variant::from(1_u8)),
@@ -563,28 +647,27 @@ impl Bubbles {
             self.waits.clear();
             self.owner = owner;
         }
-        self.shown.insert(id);
+        self.shown.insert(id, notice.page);
         if notice.waits {
-            self.waits.insert(job, (id, notice.title));
+            self.waits.insert(about.clone(), (id, notice.title));
         }
         Ok(())
     }
 
-    fn still_says(&self, job: i64, notice: &Notice) -> bool {
+    fn still_says(&self, about: &Subject, notice: &Notice) -> bool {
         self.waits
-            .get(&job)
+            .get(about)
             .is_some_and(|(_, title)| *title == notice.title)
     }
 
     /// Closes what was said about waits that are over.
-    async fn take_back(&mut self, jobs: &[JobSummary]) {
-        let title_now = |id: &i64| {
-            let job = jobs.iter().find(|job| job.id == *id)?;
-            notice_for(job).map(|notice| notice.title)
+    async fn take_back(&mut self, present: &[(Subject, Notice)]) {
+        let lasts = |about: &Subject, title: &str| {
+            present.iter().any(|(s, n)| s == about && n.title == title)
         };
         let over: Vec<u32> = self
             .waits
-            .extract_if(|job, (_, title)| title_now(job) != Some(*title))
+            .extract_if(|about, (_, title)| !lasts(about, title))
             .map(|(_, (id, _))| id)
             .collect();
         for id in over {
@@ -615,18 +698,18 @@ fn sender_of(message: &zbus::Message) -> Option<String> {
 
 /// Shortcuts belong to the desktop. The person confirms and changes them there.
 async fn follow_shortcuts(
-    mut settings: watch::Receiver<DesktopSettings>,
+    mut settings: watch::Receiver<Settings>,
     tell: mpsc::UnboundedSender<Event>,
 ) {
     let mut is_registered = false;
     loop {
-        if settings.wait_for(|s| s.shortcuts).await.is_err() {
+        if settings.wait_for(|s| s.desktop.shortcuts).await.is_err() {
             return;
         }
         let mut session = None;
         let ended = tokio::select! {
             ended = listen_for_shortcuts(&tell, &mut is_registered, &mut session) => Some(ended),
-            _ = settings.wait_for(|s| !s.shortcuts) => None,
+            _ = settings.wait_for(|s| !s.desktop.shortcuts) => None,
         };
         if let Some(session) = session {
             // Otherwise the desktop keeps the shortcuts of every attempt.
@@ -647,7 +730,7 @@ async fn follow_shortcuts(
             };
             tokio::select! {
                 () = retry => continue,
-                off = settings.wait_for(|s| !s.shortcuts) => if off.is_err() {
+                off = settings.wait_for(|s| !s.desktop.shortcuts) => if off.is_err() {
                     return;
                 },
             }
@@ -840,7 +923,26 @@ fn quoted(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use orchard_core::protocol::{
+        Bus, ClipboardState, DesktopState, Exchanged, Imports, PhoneRequest, Upkeep, Wireless,
+    };
+
     use super::*;
+
+    fn empty() -> Snapshot {
+        Snapshot {
+            revision: 0,
+            simulated: false,
+            bus: Bus::Online,
+            connected: Vec::new(),
+            remembered: Vec::new(),
+            imports: Imports::default(),
+            clipboard: ClipboardState::default(),
+            desktop: DesktopState::default(),
+            upkeep: Upkeep::default(),
+            wireless: Wireless::default(),
+        }
+    }
 
     fn job(id: i64, state: JobState, waiting_for: Option<WaitFor>) -> JobSummary {
         JobSummary {
@@ -867,7 +969,12 @@ mod tests {
         let running = [job(1, JobState::Running, None)];
         let done = [job(1, JobState::Done, None)];
         let titles = |before: &[JobSummary], after: &[JobSummary]| -> Vec<String> {
-            let found = news(before, after).into_iter();
+            let state = |jobs: &[JobSummary]| {
+                let mut state = empty();
+                state.imports.jobs = jobs.to_vec();
+                state
+            };
+            let found = news(&state(before), &state(after)).into_iter();
             found.map(|(_, notice)| notice.title.into()).collect()
         };
         assert_eq!(titles(&running, &done), ["Import complete"]);
@@ -893,16 +1000,66 @@ mod tests {
         let mut told = Told::default();
         let start = Instant::now();
         let drive = wait(1, WaitFor::Drive);
-        assert_eq!(told.too_early(1, &drive, start), None);
-        told.note(1, &drive, start);
+        assert_eq!(told.too_early(&Subject::Job(1), &drive, start), None);
+        told.note(Subject::Job(1), &drive, start);
         let soon = start + QUIET / 2;
-        assert_eq!(told.too_early(1, &drive, soon), Some(start + QUIET));
-        assert_eq!(told.too_early(1, &drive, start + QUIET), None);
-        assert_eq!(told.too_early(2, &wait(2, WaitFor::Drive), soon), None);
-        assert_eq!(told.too_early(1, &wait(1, WaitFor::Space), soon), None);
+        assert_eq!(
+            told.too_early(&Subject::Job(1), &drive, soon),
+            Some(start + QUIET)
+        );
+        assert_eq!(
+            told.too_early(&Subject::Job(1), &drive, start + QUIET),
+            None
+        );
+        assert_eq!(
+            told.too_early(&Subject::Job(2), &wait(2, WaitFor::Drive), soon),
+            None
+        );
+        assert_eq!(
+            told.too_early(&Subject::Job(1), &wait(1, WaitFor::Space), soon),
+            None
+        );
         let done = notice_for(&job(1, JobState::Done, None)).unwrap();
-        told.note(1, &done, start);
-        assert_eq!(told.too_early(1, &done, soon), None);
+        told.note(Subject::Job(1), &done, start);
+        assert_eq!(told.too_early(&Subject::Job(1), &done, soon), None);
+    }
+
+    #[test]
+    fn phones_are_told_once_and_their_names_are_only_text() {
+        let exchange = |state| Exchanged {
+            id: "x".into(),
+            phone: "p".into(),
+            incoming: true,
+            state,
+            added: 0,
+            until: 0,
+            names: vec!["private.pdf".into()],
+            files: 2,
+            bytes: 1,
+            done_files: 0,
+            done_bytes: 0,
+        };
+        let (nothing, mut asked) = (empty(), empty());
+        asked.wireless.request = Some(PhoneRequest {
+            request: 1,
+            name: "<b>Mara</b>".into(),
+            from: "::1".into(),
+        });
+        let found = news(&nothing, &asked);
+        assert_eq!(found[0].1.title, "A phone asks for access");
+        assert!(!found[0].1.body.contains('<'));
+        assert!(news(&asked, &asked).is_empty());
+        let with = |state| {
+            let mut snapshot = empty();
+            snapshot.wireless.exchanges = vec![exchange(state)];
+            snapshot
+        };
+        let (waiting, done) = (with(ExchangeState::Waiting), with(ExchangeState::Done));
+        assert_eq!(news(&nothing, &waiting).len(), 1);
+        assert!(!news(&nothing, &waiting)[0].1.body.contains("private"));
+        assert_eq!(news(&waiting, &done)[0].1.title, "Files received");
+        // Received before this service started.
+        assert!(news(&nothing, &done).is_empty());
     }
 
     #[test]

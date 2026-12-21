@@ -226,7 +226,7 @@ export class App {
 
   openDevice(index = 0) {
     return this.run(
-      `document.querySelectorAll('.tab')[3 + arguments[0]].click()`,
+      `document.querySelectorAll('.tab')[4 + arguments[0]].click()`,
       index,
     );
   }

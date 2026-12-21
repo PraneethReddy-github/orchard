@@ -11,7 +11,8 @@ use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{
-    Bus, Check, ConnectedDevice, Finding, Reply, Request, Snapshot, Started,
+    Bus, Check, ConnectedDevice, Finding, Phone, Reply, Request, Snapshot, Started, Wireless,
+    WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
@@ -97,6 +98,16 @@ enum Command {
     Copy { entry: i64 },
     /// Stop looking at the clipboard: `on`, `off` or a number of minutes.
     Private { state: PrivateFor },
+    /// List the phones that may connect, and what was sent and received.
+    Phones,
+    /// Offer files to a phone. It fetches them with its shortcut.
+    Send {
+        /// Name or identifier. Can be left out if there is only one phone.
+        #[arg(long)]
+        phone: Option<String>,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Check an archive against its own records. Works offline and without the service.
     Verify {
         folder: PathBuf,
@@ -291,6 +302,31 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 for clip in &clips {
                     println!("{}  {}", clip.id, clip_text(clip));
                 }
+            }
+        }
+        Command::Phones => {
+            let wireless = snapshot(&mut client).await?.wireless;
+            if json {
+                print_json(&wireless)?;
+            } else {
+                print!("{}", phones_text(&wireless));
+            }
+        }
+        Command::Send { phone, paths } => {
+            let phones = snapshot(&mut client).await?.wireless.phones;
+            let phone = chosen_phone(&phones, phone.as_deref())?;
+            let absolute = |path: &PathBuf| {
+                let path = std::path::absolute(path)?;
+                let path = path.to_str().context("a file's name is not valid text")?;
+                Ok(path.to_owned())
+            };
+            let request = Request::SendFiles {
+                phone: phone.id.clone(),
+                paths: paths.iter().map(absolute).collect::<anyhow::Result<_>>()?,
+            };
+            client.call(request).await?;
+            if !json {
+                println!("Ready. {} can fetch it now.", printable(&phone.name));
             }
         }
         Command::Copy { entry } => {
@@ -751,6 +787,44 @@ fn show_report(report: &replica::Report, json: bool) -> anyhow::Result<ExitCode>
 }
 
 /// Names come from a device, and must not steer a terminal.
+fn chosen_phone<'a>(phones: &'a [Phone], wanted: Option<&str>) -> anyhow::Result<&'a Phone> {
+    let mut fitting = phones
+        .iter()
+        .filter(|p| wanted.is_none_or(|w| p.id == w || p.name.eq_ignore_ascii_case(w)));
+    match (fitting.next(), fitting.next()) {
+        (Some(phone), None) => Ok(phone),
+        (Some(_), Some(_)) => anyhow::bail!("several phones fit, see: orchard --json phones"),
+        (None, _) => anyhow::bail!("no such phone may connect, see: orchard phones"),
+    }
+}
+
+fn phones_text(wireless: &Wireless) -> String {
+    let mut lines = vec![match &wireless.state {
+        WirelessState::Off => "Off. Nothing is reachable.".to_owned(),
+        WirelessState::Starting => "Starting.".into(),
+        WirelessState::On { address, untrusted } => match untrusted {
+            None => format!("Reachable at {address}"),
+            Some(why) => format!("Phones will refuse {address}: {}", printable(why)),
+        },
+        WirelessState::Problem { reason, .. } => {
+            format!("Not reachable: {reason:?}. The window tells what to do.")
+        }
+    }];
+    if wireless.phones.is_empty() {
+        lines.push("No phone may connect.".into());
+    }
+    lines.extend(wireless.phones.iter().map(|p| printable(&p.name)));
+    lines.extend(wireless.exchanges.iter().map(|exchange| {
+        let way = if exchange.incoming { "from" } else { "to" };
+        let phone = wireless.phones.iter().find(|p| p.id == exchange.phone);
+        let phone = phone.map_or("a removed phone".into(), |p| printable(&p.name));
+        let state = format!("{:?}", exchange.state).to_lowercase();
+        let (done, files) = (exchange.done_files, exchange.files);
+        format!("{done} of {files} files {way} {phone}, {state}")
+    }));
+    lines.join("\n") + "\n"
+}
+
 fn printable(text: &str) -> String {
     text.replace(|c: char| c.is_control(), "\u{fffd}")
 }

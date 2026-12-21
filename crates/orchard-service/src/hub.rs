@@ -8,9 +8,9 @@ use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust
 use orchard_core::product;
 use orchard_core::protocol::{
     Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, Failure, Health, Imports,
-    Snapshot, Upkeep,
+    Snapshot, Upkeep, Wireless,
 };
-use orchard_core::store::{DesktopSettings, RememberedDevice, Settings, Store, StoreError};
+use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -70,6 +70,7 @@ struct State {
     clipboard: ClipboardState,
     desktop: DesktopState,
     upkeep: Upkeep,
+    wireless: Wireless,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -83,7 +84,7 @@ pub struct Hub {
     store: Arc<Mutex<Store>>,
     state: Mutex<State>,
     published: watch::Sender<Snapshot>,
-    desktop: watch::Sender<DesktopSettings>,
+    settings: watch::Sender<Settings>,
 }
 
 impl Hub {
@@ -93,9 +94,9 @@ impl Hub {
         timing: Timing,
         simulated: bool,
     ) -> Result<Arc<Self>, StoreError> {
-        let (remembered, desktop) = {
+        let (remembered, settings) = {
             let store = lock(&store);
-            (store.remembered()?, stored_settings(&store).desktop)
+            (store.remembered()?, stored_settings(&store))
         };
         let first = Snapshot {
             revision: 0,
@@ -107,6 +108,7 @@ impl Hub {
             clipboard: ClipboardState::default(),
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
+            wireless: Wireless::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -121,11 +123,12 @@ impl Hub {
                 clipboard: ClipboardState::default(),
                 desktop: DesktopState::default(),
                 upkeep: Upkeep::default(),
+                wireless: Wireless::default(),
                 remembered,
                 next_generation: 0,
             }),
             published: watch::channel(first).0,
-            desktop: watch::channel(desktop).0,
+            settings: watch::channel(settings).0,
         }))
     }
 
@@ -143,6 +146,12 @@ impl Hub {
     pub fn set_imports(&self, imports: Imports) {
         let mut state = self.lock();
         state.imports = imports;
+        self.publish(&state);
+    }
+
+    pub fn set_wireless(&self, wireless: Wireless) {
+        let mut state = self.lock();
+        state.wireless = wireless;
         self.publish(&state);
     }
 
@@ -208,14 +217,14 @@ impl Hub {
         })?;
         let store = lock(&self.store);
         store.save_settings(settings).map_err(storage)?;
-        // Still locked, so that two saves reach the desktop in the order they were stored.
-        self.desktop.send_replace(settings.desktop.clone());
+        // Still locked, so that two saves are followed in the order they were stored.
+        self.settings.send_replace(settings.clone());
         drop(store);
         Ok(())
     }
 
-    pub fn desktop_settings(&self) -> watch::Receiver<DesktopSettings> {
-        self.desktop.subscribe()
+    pub fn settings_changes(&self) -> watch::Receiver<Settings> {
+        self.settings.subscribe()
     }
 
     pub fn refresh(&self) {
@@ -506,6 +515,7 @@ impl Hub {
                 clipboard: state.clipboard.clone(),
                 desktop: state.desktop,
                 upkeep: state.upkeep.clone(),
+                wireless: state.wireless.clone(),
             };
             if *current == next {
                 return false;
@@ -594,7 +604,7 @@ mod tests {
         lock(&store).set_value("app", &"nonsense").unwrap();
         let hub = hub(&store);
         assert_eq!(hub.settings().unwrap(), Settings::default());
-        assert_eq!(*hub.desktop_settings().borrow(), DesktopSettings::default());
+        assert_eq!(*hub.settings_changes().borrow(), Settings::default());
         assert!(lock(&store).settings().is_err());
         let wanted = Settings {
             accent_hue: 10,
@@ -625,7 +635,7 @@ mod tests {
                 save.join().unwrap();
             }
             let stored = lock(&store).settings().unwrap().desktop;
-            assert_eq!(stored, *hub.desktop_settings().borrow());
+            assert_eq!(stored, hub.settings_changes().borrow().desktop);
         }
     }
 }

@@ -1,4 +1,5 @@
 import {
+  ArrowsLeftRightIcon,
   ClipboardTextIcon,
   DeviceMobileIcon,
   DeviceTabletIcon,
@@ -18,9 +19,10 @@ import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
 import { StoragePage } from './ui/StoragePage'
 import { TransferStrip } from './ui/TransferStrip'
+import { PairingQuestion, WirelessPage } from './ui/WirelessPage'
 import { TrustBadge } from './ui/TrustBadge'
 
-type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'settings'
+type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'phones' | 'settings'
 
 export function App() {
   const service = useService()
@@ -28,7 +30,7 @@ export function App() {
   const [photos, setPhotos] = useState(firstPhotos)
   const [chosen, setChosen] = useState<string>()
   useWantedPage((wanted) => {
-    if (wanted === 'clipboard') setPage('clipboard')
+    if (wanted === 'clipboard' || wanted === 'phones') setPage(wanted)
   })
   const { settings, error, save } = useSettings(service.state === 'connected')
 
@@ -93,6 +95,16 @@ export function App() {
             <HardDrivesIcon aria-hidden size={22} />
             {t('nav.storage')}
           </button>
+          <button
+            className="tab"
+            aria-current={page === 'phones'}
+            onClick={() => {
+              setPage('phones')
+            }}
+          >
+            <ArrowsLeftRightIcon aria-hidden size={22} />
+            {t('nav.phones')}
+          </button>
           {snapshot.connected.length === 0 && (
             <button
               className="tab"
@@ -150,6 +162,14 @@ export function App() {
           <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
         ) : page === 'storage' ? (
           <StoragePage snapshot={snapshot} />
+        ) : page === 'phones' ? (
+          <WirelessPage
+            wireless={snapshot.wireless}
+            saveError={error}
+            clipboard={snapshot.clipboard}
+            settings={settings}
+            onSave={save}
+          />
         ) : device ? (
           <DevicePage
             key={device.udid}
@@ -166,6 +186,12 @@ export function App() {
         )}
       </main>
       <TransferStrip snapshot={snapshot} />
+      {snapshot.wireless.request && (
+        <PairingQuestion
+          key={snapshot.wireless.request.request}
+          request={snapshot.wireless.request}
+        />
+      )}
     </>
   )
 }

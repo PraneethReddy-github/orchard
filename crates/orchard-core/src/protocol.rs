@@ -187,6 +187,45 @@ pub enum Request {
         /// Ends by itself after this time.
         minutes: Option<u32>,
     },
+    /// Makes a code that one phone can use once to ask for access.
+    PairingCode,
+    /// Answers the phone that is asking. Nothing for a refusal.
+    AnswerPhone {
+        request: u32,
+        rights: Option<Rights>,
+    },
+    ChangePhone {
+        id: String,
+        name: String,
+        rights: Rights,
+    },
+    /// Ends everything that the phone does right now, too.
+    RemovePhone {
+        id: String,
+    },
+    /// Lets phones fetch what is on the clipboard for a while. Nothing ends it.
+    ShareClipboard {
+        minutes: Option<u32>,
+    },
+    /// Lets a phone fetch one entry of the history once.
+    ShareClip {
+        id: i64,
+    },
+    /// Offers files to a phone.
+    SendFiles {
+        phone: String,
+        paths: Vec<String>,
+    },
+    AnswerOffer {
+        id: String,
+        accept: bool,
+    },
+    /// Ends an exchange, and removes it from the list. Received files stay.
+    RemoveExchange {
+        id: String,
+    },
+    /// Tries again to get ready for phones.
+    RetryWireless,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +283,11 @@ pub enum Reply {
     Displaced {
         files: Vec<Displaced>,
         more: bool,
+    },
+    PairingCode {
+        code: String,
+        /// Unix milliseconds.
+        until: i64,
     },
     Done,
 }
@@ -343,6 +387,131 @@ pub struct Snapshot {
     pub clipboard: ClipboardState,
     pub desktop: DesktopState,
     pub upkeep: Upkeep,
+    pub wireless: Wireless,
+}
+
+/// The service for phones on the network.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Wireless {
+    pub state: WirelessState,
+    pub phones: Vec<Phone>,
+    /// A phone with a valid code waits for an answer.
+    pub request: Option<PhoneRequest>,
+    pub shared: Option<SharedClipboard>,
+    /// Newest first.
+    pub exchanges: Vec<Exchanged>,
+    /// Where received files go.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WirelessState {
+    #[default]
+    Off,
+    Starting,
+    On {
+        /// What the phone needs, such as `https://name:8473`.
+        address: String,
+        /// Why phones will refuse the connection, although it works here.
+        untrusted: Option<String>,
+    },
+    Problem {
+        reason: WirelessProblem,
+        /// What the system said, if that helps.
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum WirelessProblem {
+    NoTailscale,
+    TailscaleOff,
+    /// Certificates are not switched on for this network.
+    TailscaleNoCertificates,
+    /// Certificates are possible, but this account may not ask for one.
+    TailscaleNotAllowed,
+    Certificate,
+    /// The name does not lead to this computer.
+    Name,
+    PortTaken,
+    Other,
+}
+
+/// What a phone may do. Everything needs an action on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Rights {
+    pub send_clipboard: bool,
+    pub get_clipboard: bool,
+    pub send_files: bool,
+    pub get_files: bool,
+    /// Files from this phone are taken without a question.
+    pub without_asking: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Phone {
+    pub id: String,
+    pub name: String,
+    pub rights: Rights,
+    pub added: i64,
+    /// Absent until the phone used its access for the first time.
+    pub seen: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PhoneRequest {
+    pub request: u32,
+    pub name: String,
+    /// The network address it comes from.
+    pub from: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SharedClipboard {
+    pub until: i64,
+    /// One entry that can be fetched once, instead of whatever is copied.
+    pub once: bool,
+}
+
+/// One delivery of files to or from a phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Exchanged {
+    pub id: String,
+    pub phone: String,
+    pub incoming: bool,
+    pub state: ExchangeState,
+    pub added: i64,
+    /// Nothing more can be fetched or sent after this.
+    pub until: i64,
+    /// The first few names.
+    pub names: Vec<String>,
+    pub files: u64,
+    pub bytes: u64,
+    pub done_files: u64,
+    pub done_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeState {
+    /// Files from a phone wait for an answer here, files for a phone wait to be fetched.
+    Waiting,
+    Accepted,
+    /// The receiver has everything, and said so.
+    Done,
+    Declined,
+    Expired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
