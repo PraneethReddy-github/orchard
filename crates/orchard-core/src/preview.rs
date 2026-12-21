@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits, Rgb, RgbImage};
 use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process_group, prlimit};
 
 use crate::media::{Format, extension, format, is_raw};
@@ -41,6 +41,19 @@ pub enum PreviewError {
 
 /// Renders a picture as JPEG that fits into a square of `side` pixels.
 pub fn render(source: &Path, side: u32) -> Result<Vec<u8>, PreviewError> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    encode(picture(source, side, &path)?.image, side, 82, None)
+}
+
+/// A decoded picture and the color profile that came with it.
+pub(crate) struct Decoded {
+    pub image: DynamicImage,
+    pub icc: Option<Vec<u8>>,
+}
+
+/// The first picture of a file, upright. Videos give a frame that fits `side`.
+/// The programs are looked up in `path` only.
+pub(crate) fn picture(source: &Path, side: u32, path: &OsStr) -> Result<Decoded, PreviewError> {
     let name = source.to_string_lossy();
     let mut file = File::open(source)?;
     // Raw files are TIFF files whose first picture is sensor data or a tiny icon.
@@ -51,25 +64,27 @@ pub fn render(source: &Path, side: u32) -> Result<Vec<u8>, PreviewError> {
     };
     file.seek(SeekFrom::Start(0))?;
     let picture = if let Some(embedded) = embedded {
-        decode(Cursor::new(embedded))?.ok_or(PreviewError::Unsupported)?
-    } else if let Some(picture) = decode(BufReader::new(&file))? {
+        decode_with_profile(Cursor::new(embedded))?.ok_or(PreviewError::Unsupported)?
+    } else if let Some(picture) = decode_with_profile(BufReader::new(&file))? {
         picture
     } else if matches!(extension(&name).as_str(), "heic" | "heif" | "avif") {
         let folder = tempfile::tempdir()?;
         let out = folder.path().join("out.png");
         run(
+            path,
             "heif-dec",
             &[OsStr::new("--quiet"), source.as_ref(), out.as_ref()],
         )?;
         // A file with several pictures gives several numbered results.
         let first = File::open(&out).or_else(|_| File::open(folder.path().join("out-1.png")))?;
-        decode(BufReader::new(first))?
+        decode_with_profile(BufReader::new(first))?
             .ok_or_else(|| PreviewError::Damaged("no picture came out".into()))?
     } else if format(&name) == Format::Video {
         let mut input = OsStr::new("file:").to_owned();
         input.push(source);
         let scale = format!("scale={side}:{side}:force_original_aspect_ratio=decrease");
         let png = run(
+            path,
             "ffmpeg",
             &[
                 "-nostdin".as_ref(),
@@ -93,22 +108,26 @@ pub fn render(source: &Path, side: u32) -> Result<Vec<u8>, PreviewError> {
                 "pipe:1".as_ref(),
             ],
         )?;
-        decode(Cursor::new(png))?
+        decode_with_profile(Cursor::new(png))?
             .ok_or_else(|| PreviewError::Damaged("the video has no picture".into()))?
     } else {
         return Err(PreviewError::Unsupported);
     };
-    encode(&picture, side)
+    Ok(picture)
 }
 
 /// Shrinks a picture that is in memory already.
 pub fn small(bytes: &[u8], side: u32) -> Result<Vec<u8>, PreviewError> {
     let picture = decode(Cursor::new(bytes))?.ok_or(PreviewError::Unsupported)?;
-    encode(&picture, side)
+    encode(picture, side, 82, None)
 }
 
 /// Returns nothing if the contents are of no kind that is decoded here.
 fn decode(input: impl io::BufRead + Seek) -> Result<Option<DynamicImage>, PreviewError> {
+    Ok(decode_with_profile(input)?.map(|decoded| decoded.image))
+}
+
+fn decode_with_profile(input: impl io::BufRead + Seek) -> Result<Option<Decoded>, PreviewError> {
     let mut reader = ImageReader::new(input).with_guessed_format()?;
     if reader.format().is_none() {
         return Ok(None);
@@ -130,37 +149,55 @@ fn decode(input: impl io::BufRead + Seek) -> Result<Option<DynamicImage>, Previe
         return Err(PreviewError::Damaged("the picture is too large".into()));
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(damaged)?;
-    picture.apply_orientation(orientation);
-    Ok(Some(picture))
+    let icc = decoder.icc_profile().ok().flatten();
+    let mut image = DynamicImage::from_decoder(decoder).map_err(damaged)?;
+    image.apply_orientation(orientation);
+    Ok(Some(Decoded { image, icc }))
 }
 
-fn encode(picture: &DynamicImage, side: u32) -> Result<Vec<u8>, PreviewError> {
+/// Takes the picture, so that a picture that needs no change is not copied.
+pub(crate) fn encode(
+    picture: DynamicImage,
+    side: u32,
+    quality: u8,
+    icc: Option<Vec<u8>>,
+) -> Result<Vec<u8>, PreviewError> {
     let small = if picture.width() > side || picture.height() > side {
         picture.thumbnail(side, side)
     } else {
-        picture.clone()
+        picture
     };
-    // JPEG has no transparency, so what shines through becomes white.
-    let mut flat = RgbImage::new(small.width(), small.height());
-    for (to, from) in flat.pixels_mut().zip(small.to_rgba8().pixels()) {
-        let [r, g, b, a] = from.0.map(u32::from);
-        *to = Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a)) / 255) as u8));
-    }
+    let flat = if small.color().has_alpha() {
+        // JPEG has no transparency, so what shines through becomes white.
+        let mut flat = RgbImage::new(small.width(), small.height());
+        for (to, from) in flat.pixels_mut().zip(small.to_rgba8().pixels()) {
+            let [r, g, b, a] = from.0.map(u32::from);
+            *to = Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a)) / 255) as u8));
+        }
+        flat
+    } else {
+        small.into_rgb8()
+    };
     let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 82)
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, quality);
+    // The pixels are RGB now, so a profile for gray or print colors would falsify them.
+    if let Some(icc) = icc.filter(|icc| icc.get(16..20) == Some(b"RGB ")) {
+        // A profile the encoder refuses is dropped, the picture is still fine.
+        let _ = encoder.set_icc_profile(icc);
+    }
+    encoder
         .encode_image(&flat)
         .map_err(|e| PreviewError::Damaged(e.to_string()))?;
     Ok(jpeg)
 }
 
 /// Runs a decoder that reads one file and answers on standard output or in a file.
-fn run(program: &'static str, args: &[&OsStr]) -> Result<Vec<u8>, PreviewError> {
+fn run(path: &OsStr, program: &'static str, args: &[&OsStr]) -> Result<Vec<u8>, PreviewError> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", path)
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -177,7 +214,12 @@ fn run(program: &'static str, args: &[&OsStr]) -> Result<Vec<u8>, PreviewError> 
             current: Some(most),
             maximum: Some(most),
         };
-        let _ = prlimit(Some(pid), resource, limit);
+        // Without its limits the program must not run.
+        if let Err(error) = prlimit(Some(pid), resource, limit) {
+            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = child.wait();
+            return Err(io::Error::from(error).into());
+        }
     }
     let output = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -385,6 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn a_color_profile_for_other_colors_is_left_out() {
+        let picture = || DynamicImage::ImageRgb8(RgbImage::new(4, 4));
+        for (space, is_kept) in [(b"RGB ", true), (b"GRAY", false), (b"CMYK", false)] {
+            let profile = [&[b'P'; 16][..], space].concat();
+            let made = encode(picture(), 4, 80, Some(profile)).unwrap();
+            assert_eq!(made.windows(4).any(|w| w == space), is_kept);
+        }
+    }
+
+    #[test]
     fn pictures_shrink_turn_upright_and_lose_transparency() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.HEIC");
@@ -530,7 +582,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            run("orchard-no-such-tool", &[]),
+            run(OsStr::new("/usr/bin"), "orchard-no-such-tool", &[]),
             Err(PreviewError::MissingTool(_))
         ));
     }

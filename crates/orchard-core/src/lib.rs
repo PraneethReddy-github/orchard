@@ -3,9 +3,13 @@
 pub mod archive;
 pub mod catalog;
 pub mod clips;
+pub mod convert;
 pub mod copy;
 pub mod device;
+mod exif;
 pub mod media;
+pub mod organize;
+pub mod output;
 pub mod paths;
 pub mod photos;
 pub mod preview;

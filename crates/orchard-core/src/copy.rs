@@ -234,11 +234,20 @@ pub fn hash_existing(
     size: u64,
     stop: &AtomicBool,
 ) -> Result<Option<String>, CopyError> {
-    let meta = archive.root().symlink_metadata(path)?;
+    hash_in(archive.root(), path, size, stop)
+}
+
+pub(crate) fn hash_in(
+    root: &cap_std::fs::Dir,
+    path: &str,
+    size: u64,
+    stop: &AtomicBool,
+) -> Result<Option<String>, CopyError> {
+    let meta = root.symlink_metadata(path)?;
     if !meta.is_file() || meta.len() != size {
         return Ok(None);
     }
-    read_back(&mut archive.root().open(path)?, stop).map(Some)
+    read_back(&mut root.open(path)?, stop).map(Some)
 }
 
 /// Hashes what the drive holds, not what the page cache remembers.
@@ -252,7 +261,11 @@ fn read_back(file: &mut cap_std::fs::File, stop: &AtomicBool) -> Result<String, 
     Ok(hex(&hash.finalize()))
 }
 
-fn feed(from: &mut dyn Read, hash: &mut Sha256, stop: &AtomicBool) -> Result<u64, CopyError> {
+pub(crate) fn feed(
+    from: &mut dyn Read,
+    hash: &mut Sha256,
+    stop: &AtomicBool,
+) -> Result<u64, CopyError> {
     let mut buffer = vec![0; BUFFER];
     let mut total = 0;
     loop {
@@ -349,7 +362,7 @@ fn partial_names(job: &Job) -> (String, String) {
     (partial, checkpoint)
 }
 
-fn numbered(target: &str, number: u32) -> String {
+pub(crate) fn numbered(target: &str, number: u32) -> String {
     let name_at = target.rfind('/').map_or(0, |at| at + 1);
     match target[name_at..].rfind('.') {
         Some(dot) if dot > 0 => {
@@ -360,7 +373,7 @@ fn numbered(target: &str, number: u32) -> String {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::with_capacity(64), |mut text, b| {
         let _ = write!(text, "{b:02x}");

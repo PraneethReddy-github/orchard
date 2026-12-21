@@ -209,53 +209,7 @@ impl Archive {
     /// Moves a finished partial into place. Fails with `AlreadyExists` rather
     /// than replacing anything, also on file systems that ignore case.
     pub(crate) fn publish(&self, partial: &str, target: &str) -> io::Result<()> {
-        let (folder, name) = target.rsplit_once('/').unwrap_or((".", target));
-        if !self.root.exists(folder) {
-            self.root.create_dir_all(folder)?;
-            // A folder that is lost with the power takes its files along.
-            for parent in Path::new(folder).ancestors().skip(1) {
-                self.flush(if parent == Path::new("") {
-                    Path::new(".")
-                } else {
-                    parent
-                })?;
-            }
-        }
-        // Holding the folder open keeps the file inside the archive, even if someone
-        // swaps the folder for a link right now.
-        let parent = self.root.open_dir(folder)?;
-        match renameat_with(&self.root, partial, &parent, name, RenameFlags::NOREPLACE) {
-            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
-                self.publish_slowly(partial, &parent, name)?;
-            }
-            other => other?,
-        }
-        // The new name must survive power loss as well as the contents do.
-        self.flush(Path::new(folder))
-    }
-
-    fn flush(&self, folder: &Path) -> io::Result<()> {
-        match self.root.open(folder)?.sync_all() {
-            // Some file systems offer no way to flush a folder.
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
-            result => result,
-        }
-    }
-
-    /// For file systems that cannot refuse to replace while renaming.
-    fn publish_slowly(&self, partial: &str, parent: &Dir, name: &str) -> io::Result<()> {
-        match self.root.hard_link(partial, parent, name) {
-            // The partial's own name is removed by the caller.
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-            Err(_) => {}
-        }
-        // shortcut: another program could create the file between these two steps,
-        // upgrade if a file system without links and NOREPLACE must be shared.
-        if parent.symlink_metadata(name).is_ok() {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        self.root.rename(partial, parent, name)
+        publish_in(&self.root, partial, target)
     }
 
     /// Opens a partial file for writing, and creates it if needed.
@@ -273,6 +227,60 @@ impl Archive {
         options.read(true).write(true).create(true).truncate(false);
         self.root.open_with(path, &options)
     }
+}
+
+/// Moves a finished partial of `root` to `target` in the same folder tree. Never replaces.
+pub(crate) fn publish_in(root: &Dir, partial: &str, target: &str) -> io::Result<()> {
+    let (folder, name) = target.rsplit_once('/').unwrap_or((".", target));
+    if !root.exists(folder) {
+        root.create_dir_all(folder)?;
+        // A folder that is lost with the power takes its files along.
+        for parent in Path::new(folder).ancestors().skip(1) {
+            flush(
+                root,
+                if parent == Path::new("") {
+                    Path::new(".")
+                } else {
+                    parent
+                },
+            )?;
+        }
+    }
+    // Holding the folder open keeps the file inside the archive, even if someone
+    // swaps the folder for a link right now.
+    let parent = root.open_dir(folder)?;
+    match renameat_with(root, partial, &parent, name, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            publish_slowly(root, partial, &parent, name)?;
+        }
+        other => other?,
+    }
+    // The new name must survive power loss as well as the contents do.
+    flush(root, Path::new(folder))
+}
+
+fn flush(root: &Dir, folder: &Path) -> io::Result<()> {
+    match root.open(folder)?.sync_all() {
+        // Some file systems offer no way to flush a folder.
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        result => result,
+    }
+}
+
+/// For file systems that cannot refuse to replace while renaming.
+fn publish_slowly(root: &Dir, partial: &str, parent: &Dir, name: &str) -> io::Result<()> {
+    match root.hard_link(partial, parent, name) {
+        // The partial's own name is removed by the caller.
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+    // shortcut: another program could create the file between these two steps,
+    // upgrade if a file system without links and NOREPLACE must be shared.
+    if parent.symlink_metadata(name).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    root.rename(partial, parent, name)
 }
 
 fn open(path: &Path) -> Result<Dir, ArchiveError> {
@@ -323,12 +331,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (archive, partial) = with_partial(dir.path());
         std::fs::write(dir.path().join("old"), "old").unwrap();
-        let taken = archive.publish_slowly(&partial, &archive.root, "old");
+        let taken = publish_slowly(&archive.root, &partial, &archive.root, "old");
         assert_eq!(taken.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(dir.path().join("old")).unwrap(), b"old");
-        archive
-            .publish_slowly(&partial, &archive.root, "free")
-            .unwrap();
+        publish_slowly(&archive.root, &partial, &archive.root, "free").unwrap();
         assert_eq!(std::fs::read(dir.path().join("free")).unwrap(), b"new");
         // The crash window: both names still belong to the finished file.
         use std::io::Write;
