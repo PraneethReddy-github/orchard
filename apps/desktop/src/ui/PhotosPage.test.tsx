@@ -51,6 +51,7 @@ const snapshot: Snapshot = {
     revision: 0,
   },
   desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
+  upkeep: { replicas: [], folders: {} },
   imports: {
     archives: [{ id: 'archive', path: '/archive' }],
     reachable: true,

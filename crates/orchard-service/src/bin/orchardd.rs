@@ -11,6 +11,7 @@ use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_usb::UsbBus;
@@ -72,11 +73,13 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         Ok(Arc::new(system) as Arc<dyn orchard_clipboard::Clipboard>)
     };
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
+    let keeper = Keeper::new(hub.clone(), store.clone())?;
     let app = App {
         hub: hub.clone(),
         importer: importer.clone(),
         gallery,
         pasteboard: pasteboard.clone(),
+        keeper: keeper.clone(),
         autostart: paths.autostart.clone(),
     };
     let listener = server::bind(&paths.socket(), lock)?;
@@ -98,6 +101,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     }
     tracing::info!("service stopping");
     importer.stop();
+    keeper.stop_all();
     std::fs::remove_file(paths.socket())?;
     Ok(())
 }

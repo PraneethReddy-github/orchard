@@ -8,6 +8,7 @@ use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
 use crate::copy::OnConflict;
 use crate::device::{Facts, Link, Trust};
+use crate::replica::{Displaced, Ended, Totals};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
 };
@@ -94,6 +95,58 @@ pub enum Request {
         udid: String,
         key: String,
         size: PictureSize,
+    },
+    /// Compares an archive or a second copy with its own records.
+    CheckFolder {
+        id: String,
+        /// Reads every file. Otherwise only sizes are compared.
+        contents: bool,
+    },
+    /// Uses a folder as the second copy of an archive.
+    AddReplica {
+        archive: String,
+        path: String,
+        /// The person knows that it is not empty or on the same drive.
+        confirmed: bool,
+    },
+    /// Forgets a second copy. Its files stay.
+    RemoveReplica {
+        id: String,
+    },
+    /// Finds out what an update would do. Changes nothing.
+    PreviewReplica {
+        id: String,
+        contents: bool,
+    },
+    /// Applies exactly the plan that was shown.
+    ApplyReplica {
+        id: String,
+        plan: u32,
+        /// Moves files that only the copy has into its folder for displaced files.
+        displace: bool,
+    },
+    StopUpkeep {
+        id: String,
+    },
+    /// The files that the last check, preview or update has something to say about.
+    /// At most 500 are returned, fewer when their text is long: ask on at the offset.
+    UpkeepItems {
+        id: String,
+        offset: usize,
+        limit: usize,
+    },
+    /// Files of a second copy that an update moved aside, newest first. Paged like
+    /// `UpkeepItems`.
+    Displaced {
+        id: String,
+        offset: usize,
+        limit: usize,
+    },
+    /// Puts such a file back. What is in its place now is moved aside itself.
+    Restore {
+        id: String,
+        run: String,
+        path: String,
     },
     /// Part of the clipboard history. At most 200 entries are returned.
     Clips {
@@ -182,6 +235,16 @@ pub enum Reply {
     ClipText(#[cfg_attr(test, ts(as = "String"))] Hidden),
     /// Base64, because clipboard contents are never written to the cache.
     ClipPicture(#[cfg_attr(test, ts(as = "String"))] Hidden),
+    Replica(ReplicaRecord),
+    /// `more` says that the list goes on after these.
+    UpkeepItems {
+        items: Vec<UpkeepItem>,
+        more: bool,
+    },
+    Displaced {
+        files: Vec<Displaced>,
+        more: bool,
+    },
     Done,
 }
 
@@ -199,6 +262,9 @@ pub enum ErrorCode {
     UnknownClip,
     ClipboardUnavailable,
     ArchiveUnavailable,
+    /// Possible, but the person should know what the message says.
+    NeedsConfirmation,
+    Busy,
     DeviceGone,
     DeviceTimeout,
     BusUnavailable,
@@ -276,6 +342,120 @@ pub struct Snapshot {
     pub imports: Imports,
     pub clipboard: ClipboardState,
     pub desktop: DesktopState,
+    pub upkeep: Upkeep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ReplicaRecord {
+    pub id: String,
+    pub archive: String,
+    pub path: String,
+}
+
+/// Care for archives and their second copies.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Upkeep {
+    pub replicas: Vec<ReplicaRecord>,
+    /// By the id of an archive or a second copy.
+    pub folders: BTreeMap<String, FolderState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct FolderState {
+    pub task: Option<Task>,
+    pub checked: Option<CheckResult>,
+    pub synced: Option<SyncResult>,
+    /// Waits for a decision. Gone after a restart, because folders change.
+    pub plan: Option<PlanSummary>,
+    /// Why the last task did not work, written for a person.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Check,
+    Preview,
+    Apply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Task {
+    pub kind: TaskKind,
+    pub files: u64,
+    /// Absent while it is not known.
+    pub total: Option<u64>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CheckResult {
+    pub at: i64,
+    /// Whether every file was read. Sizes alone prove nothing about contents.
+    pub contents: bool,
+    pub files: u64,
+    pub bytes: u64,
+    pub problems: u64,
+    pub lost_records: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SyncResult {
+    pub at: i64,
+    pub written: u64,
+    pub moved_aside: u64,
+    /// Left as they were: changed since the preview, doubtful or only in the copy.
+    pub left: u64,
+    pub failed: u64,
+    /// Not reached, because the update ended early.
+    pub not_reached: u64,
+    pub ended: Option<Ended>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PlanSummary {
+    pub number: u32,
+    pub contents: bool,
+    pub totals: Totals,
+}
+
+/// One file with the reason why it is listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct UpkeepItem {
+    pub path: String,
+    pub what: What,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    // Found by a check.
+    Missing,
+    Damaged,
+    Unreadable,
+    // Planned by a preview.
+    New,
+    Changed,
+    ReplicaOnly,
+    TimestampOnly,
+    Unrecorded,
+    Uncertain,
+    // Left over by an update.
+    Stale,
+    Kept,
+    Failed,
+    NotReached,
 }
 
 /// What the desktop does not offer although it is wanted.

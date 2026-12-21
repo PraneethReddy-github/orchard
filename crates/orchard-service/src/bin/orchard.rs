@@ -13,9 +13,12 @@ use orchard_core::paths::Paths;
 use orchard_core::protocol::{
     Bus, Check, ConnectedDevice, Finding, Reply, Request, Snapshot, Started,
 };
+use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
 use orchard_core::verify::{Depth, Problem, verify};
 use orchard_service::client::{Client, ClientError};
+use orchard_service::importer::usable_folder;
+use orchard_service::keeper::{CLOCK_SLACK_NS, run_name};
 use serde::Serialize;
 
 const UNEXPECTED: &str = "the service sent an unexpected reply";
@@ -101,6 +104,43 @@ enum Command {
         #[arg(long)]
         quick: bool,
     },
+    /// Keep a second copy of an archive. Works offline and without the service.
+    #[command(subcommand)]
+    Replica(ReplicaCommand),
+}
+
+#[derive(Subcommand)]
+enum ReplicaCommand {
+    /// Prepare a folder as the second copy of an archive.
+    Create {
+        archive: PathBuf,
+        folder: PathBuf,
+        /// Accept a folder that is not empty or on the same drive as the archive.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Show what an update would do. Changes nothing without `--apply`.
+    Sync {
+        archive: PathBuf,
+        folder: PathBuf,
+        /// Trust sizes and times, which cannot notice changed contents.
+        #[arg(long)]
+        quick: bool,
+        /// Update the copy. Replaced files are kept in its displaced folder.
+        #[arg(long)]
+        apply: bool,
+        /// Also move files aside that only the copy has.
+        #[arg(long, requires = "apply")]
+        move_extra: bool,
+    },
+    /// List files that updates moved aside.
+    Displaced { folder: PathBuf },
+    /// Put such a file back. What is in its place now is moved aside itself.
+    Restore {
+        folder: PathBuf,
+        run: String,
+        path: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -151,10 +191,13 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
     if let Command::Verify { folder, quick } = &options.command {
         return check(folder, *quick, json);
     }
+    if let Command::Replica(command) = &options.command {
+        return replicate(command, json);
+    }
     let socket = Paths::from_env()?.socket();
     let mut client = Client::connect(&socket).await?;
     match options.command {
-        Command::Verify { .. } => unreachable!("handled without the service"),
+        Command::Verify { .. } | Command::Replica(_) => unreachable!("handled without the service"),
         Command::Scan { device } => {
             let udid = device.find(&mut client).await?;
             let before = media(&snapshot(&mut client).await?, &udid).0;
@@ -587,6 +630,129 @@ fn check(folder: &Path, quick: bool, json: bool) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::from(if checked.is_sound() { 0 } else { 2 }))
+}
+
+fn replicate(command: &ReplicaCommand, json: bool) -> anyhow::Result<ExitCode> {
+    let never = AtomicBool::new(false);
+    match command {
+        ReplicaCommand::Create {
+            archive,
+            folder,
+            confirm,
+        } => {
+            let id = uuid::Uuid::new_v4().to_string();
+            // The same checks as in the service: no device, no unmounted drive.
+            let text = folder
+                .to_str()
+                .context("the folder name is not valid text")?;
+            let folder = usable_folder(text)
+                .map_err(|reason| anyhow::anyhow!("this folder cannot be used: {reason}"))?;
+            replica::create_replica(archive, &folder, &id, *confirm)?;
+            if json {
+                print_json(&serde_json::json!({ "id": id }))?;
+            } else {
+                println!("Ready. See what would be copied with: orchard replica sync");
+            }
+        }
+        ReplicaCommand::Sync {
+            archive,
+            folder,
+            quick,
+            apply,
+            move_extra,
+        } => {
+            let options = replica::Options {
+                hash: !quick,
+                clock_slack_ns: CLOCK_SLACK_NS,
+            };
+            let mut told = Instant::now();
+            let mut tell = |progress: replica::Progress| {
+                if !json && told.elapsed() >= Duration::from_secs(2) {
+                    told = Instant::now();
+                    eprintln!("{} files", progress.items);
+                }
+            };
+            let plan = replica::preview(archive, folder, &options, &never, &mut tell)?;
+            if !apply {
+                return show_plan(&plan, json);
+            }
+            let choices = replica::Choices {
+                displace_replica_only: *move_extra,
+            };
+            let run = run_name();
+            let report = replica::apply(archive, folder, &plan, &choices, &run, &never, &mut tell)?;
+            return show_report(&report, json);
+        }
+        ReplicaCommand::Displaced { folder } => {
+            let found = replica::displaced(folder)?;
+            if json {
+                print_json(&found)?;
+            }
+            for file in found.iter().filter(|_| !json) {
+                println!("{}  {}", file.run, printable(&file.path));
+            }
+        }
+        ReplicaCommand::Restore { folder, run, path } => {
+            let (_, archive) = replica::identify(folder)?;
+            replica::restore(folder, &archive, run, path, &never)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Exits with 2 as long as the copy differs.
+fn show_plan(plan: &replica::Plan, json: bool) -> anyhow::Result<ExitCode> {
+    if json {
+        print_json(plan)?;
+    } else {
+        for entry in &plan.entries {
+            let word = match entry.class {
+                Class::New => "new",
+                Class::Changed => "changed",
+                Class::ReplicaOnly => "only in the copy",
+                Class::TimestampOnly => "other time",
+                Class::Unrecorded => "no record",
+                Class::Uncertain => "uncertain",
+            };
+            let why = entry.reason.as_ref().map(|r| format!(": {r}"));
+            let path = printable(&entry.path);
+            println!("{word}  {path}{}", why.unwrap_or_default());
+        }
+        let totals = &plan.totals;
+        if plan.options.hash {
+            println!("{} files are equal.", totals.proven_equal);
+        } else {
+            println!(
+                "{} files have the same size and time. Contents were not read.",
+                totals.assumed_equal
+            );
+        }
+    }
+    Ok(ExitCode::from(if plan.entries.is_empty() { 0 } else { 2 }))
+}
+
+fn show_report(report: &replica::Report, json: bool) -> anyhow::Result<ExitCode> {
+    let good = |item: &&replica::Item| item.outcome == replica::Outcome::Verified;
+    if json {
+        print_json(report)?;
+    } else {
+        for item in report.items.iter().filter(|i| !good(i)) {
+            let why = item.reason.as_deref().unwrap_or("not done");
+            println!("{}: {why}", printable(&item.path));
+        }
+        let count = report.items.iter().filter(good).count();
+        println!("{count} files updated and verified.");
+        if let Some(ended) = report.ended {
+            println!("The update ended early: {ended:?}.");
+        }
+    }
+    let complete = report.ended.is_none() && report.items.iter().all(|i| good(&i));
+    Ok(ExitCode::from(if complete { 0 } else { 2 }))
+}
+
+/// Names come from a device, and must not steer a terminal.
+fn printable(text: &str) -> String {
+    text.replace(|c: char| c.is_control(), "\u{fffd}")
 }
 
 fn library_text(library: &Library) -> String {

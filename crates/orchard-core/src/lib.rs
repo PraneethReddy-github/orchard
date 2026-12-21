@@ -11,6 +11,7 @@ pub mod photos;
 pub mod preview;
 pub mod product;
 pub mod protocol;
+pub mod replica;
 pub mod scan;
 pub mod source;
 pub mod store;

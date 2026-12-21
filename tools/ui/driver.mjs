@@ -224,8 +224,11 @@ export class App {
     });
   }
 
-  openDevice() {
-    return this.run("document.querySelectorAll('.tab')[2].click()");
+  openDevice(index = 0) {
+    return this.run(
+      `document.querySelectorAll('.tab')[3 + arguments[0]].click()`,
+      index,
+    );
   }
 
   /** Clicks the picture at a place in the current order. */
@@ -269,7 +272,7 @@ export class App {
     return this.run(`[...document.querySelectorAll('body *')]
       .filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0)
       .filter((e) => { const s = getComputedStyle(e);
-        return s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' })
+        return s.overflowX !== 'visible' && s.textOverflow !== 'ellipsis' && !e.matches('.unseen') })
       .map((e) => e.tagName + '.' + e.className)`);
   }
 

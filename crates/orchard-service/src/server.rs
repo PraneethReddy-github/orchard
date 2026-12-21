@@ -24,6 +24,7 @@ use crate::diagnose::{System, diagnose};
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
+use crate::keeper::Keeper;
 use crate::pasteboard::Pasteboard;
 
 const MAX_CLIENTS: usize = 32;
@@ -39,6 +40,7 @@ pub struct App {
     pub importer: Arc<Importer>,
     pub gallery: Arc<Gallery>,
     pub pasteboard: Arc<Pasteboard>,
+    pub keeper: Arc<Keeper>,
     /// Where the desktop looks for programs to start with the session.
     pub autostart: PathBuf,
 }
@@ -324,6 +326,39 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         }
         Request::Scan { udid } => importer.rescan(&udid).map(|()| Reply::Done),
         Request::AddArchive { path } => importer.add_archive(&path).map(Reply::Archive),
+        Request::CheckFolder { id, contents } => {
+            app.keeper.check(&id, contents).map(|()| Reply::Done)
+        }
+        Request::AddReplica {
+            archive,
+            path,
+            confirmed,
+        } => app
+            .keeper
+            .add_replica(&archive, &path, confirmed)
+            .map(Reply::Replica),
+        Request::RemoveReplica { id } => app.keeper.remove_replica(&id).map(|()| Reply::Done),
+        Request::PreviewReplica { id, contents } => {
+            app.keeper.preview(&id, contents).map(|()| Reply::Done)
+        }
+        Request::ApplyReplica { id, plan, displace } => {
+            app.keeper.apply(&id, plan, displace).map(|()| Reply::Done)
+        }
+        Request::StopUpkeep { id } => {
+            app.keeper.stop(&id);
+            Ok(Reply::Done)
+        }
+        Request::UpkeepItems { id, offset, limit } => {
+            let (items, more) = app.keeper.items(&id, offset, limit);
+            Ok(Reply::UpkeepItems { items, more })
+        }
+        Request::Displaced { id, offset, limit } => app
+            .keeper
+            .displaced(&id, offset, limit)
+            .map(|(files, more)| Reply::Displaced { files, more }),
+        Request::Restore { id, run, path } => {
+            app.keeper.restore(&id, &run, &path).map(|()| Reply::Done)
+        }
         Request::StartImport {
             udid,
             archive,

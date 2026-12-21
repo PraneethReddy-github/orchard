@@ -16,8 +16,10 @@ pub const PRIVATE: &str = ".orchard";
 const MAX_RECORD: u64 = 64 * 1024;
 const ABANDONED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MARKER: &str = ".orchard/archive.json";
+/// Marks a folder as the replica of one archive, see `replica`.
+pub(crate) const REPLICA_MARKER: &str = ".orchard/replica.json";
 /// One record per line. Later records about the same path replace earlier ones.
-const MANIFEST: &str = ".orchard/manifest.jsonl";
+pub(crate) const MANIFEST: &str = ".orchard/manifest.jsonl";
 pub(crate) const PARTIALS: &str = ".orchard/partial";
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +31,8 @@ pub enum ArchiveError {
     NotAnArchive,
     #[error("another archive is mounted at this location")]
     Different,
+    #[error("this folder is the second copy of an archive")]
+    SecondCopy,
     #[error("the archive folder cannot be written: {0}")]
     Io(#[from] io::Error),
 }
@@ -64,8 +68,12 @@ impl Archive {
     /// Turns an existing folder into an archive, or reopens the one it already is.
     pub fn create(path: &Path, id: &str) -> Result<Self, ArchiveError> {
         let root = open(path)?;
+        // Two markers would make a folder both, and a check could not say which.
+        if root.symlink_metadata(REPLICA_MARKER).is_ok() {
+            return Err(ArchiveError::SecondCopy);
+        }
         writes_allowed(&root)?;
-        let id = match read_marker(&root)? {
+        let id = match read_marker(&root, MARKER)? {
             Some(existing) => existing.id,
             None => {
                 root.create_dir_all(PARTIALS)?;
@@ -82,7 +90,7 @@ impl Archive {
 
     pub fn open(path: &Path, expected: &str) -> Result<Self, ArchiveError> {
         let root = open(path)?;
-        let marker = read_marker(&root)?.ok_or(ArchiveError::NotAnArchive)?;
+        let marker = read_marker(&root, MARKER)?.ok_or(ArchiveError::NotAnArchive)?;
         if marker.id != expected {
             return Err(ArchiveError::Different);
         }
@@ -95,8 +103,29 @@ impl Archive {
     /// For checks that must work on a write-protected drive and without knowing the ID.
     pub fn read_only(path: &Path) -> Result<Self, ArchiveError> {
         let root = open(path)?;
-        let id = read_marker(&root)?.ok_or(ArchiveError::NotAnArchive)?.id;
+        // A replica holds evidence too, so it can be checked without its archive.
+        let marker = match read_marker(&root, MARKER)? {
+            Some(marker) => marker,
+            None => read_marker(&root, REPLICA_MARKER)?.ok_or(ArchiveError::NotAnArchive)?,
+        };
+        Ok(Self {
+            root,
+            id: marker.id,
+        })
+    }
+
+    /// Only a real archive, never a replica of one.
+    pub(crate) fn read_archive(path: &Path) -> Result<Self, ArchiveError> {
+        let root = open(path)?;
+        let id = read_marker(&root, MARKER)?
+            .ok_or(ArchiveError::NotAnArchive)?
+            .id;
         Ok(Self { root, id })
+    }
+
+    /// A replica folder as an archive, for its evidence only.
+    pub(crate) fn of_replica(root: Dir, id: String) -> Self {
+        Self { root, id }
     }
 
     pub(crate) fn record(&self, evidence: &Evidence) -> io::Result<()> {
@@ -268,8 +297,8 @@ fn writes_allowed(root: &Dir) -> Result<(), ArchiveError> {
     Ok(())
 }
 
-fn read_marker(root: &Dir) -> Result<Option<Marker>, ArchiveError> {
-    match root.read(MARKER) {
+fn read_marker(root: &Dir, file: &str) -> Result<Option<Marker>, ArchiveError> {
+    match root.read(file) {
         Ok(text) => serde_json::from_slice(&text)
             .map(Some)
             .map_err(|_| ArchiveError::NotAnArchive),
@@ -306,6 +335,20 @@ mod tests {
         let mut again = archive.writable(&partial).unwrap();
         again.write_all(b"XX").unwrap();
         assert_eq!(std::fs::read(dir.path().join("free")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn the_second_copy_of_an_archive_is_not_made_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".orchard")).unwrap();
+        std::fs::write(
+            dir.path().join(REPLICA_MARKER),
+            r#"{"id":"r","archive":"a"}"#,
+        )
+        .unwrap();
+        let refused = Archive::create(dir.path(), "x");
+        assert!(matches!(refused, Err(ArchiveError::SecondCopy)));
+        assert!(!dir.path().join(MARKER).exists());
     }
 
     #[test]

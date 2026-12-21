@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::device::Facts;
 
 mod imports;
+mod upkeep;
 
 pub use imports::{
     ArchiveRecord, Failed, Item, ItemState, JobState, JobSummary, Library, Selection, WaitFor,
@@ -22,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_devices.sql"),
     include_str!("../migrations/0002_imports.sql"),
     include_str!("../migrations/0003_catalog.sql"),
+    include_str!("../migrations/0004_upkeep.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

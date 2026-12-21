@@ -5,6 +5,7 @@ import type { ConnectedDevice } from "./ConnectedDevice";
 import type { DesktopState } from "./DesktopState";
 import type { Imports } from "./Imports";
 import type { RememberedDevice } from "./RememberedDevice";
+import type { Upkeep } from "./Upkeep";
 
 /**
  * Complete device state. Sent whole so a client that reconnects cannot drift.
@@ -13,4 +14,4 @@ export type Snapshot = { revision: number,
 /**
  * True when the service was started with simulated devices.
  */
-simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Array<RememberedDevice>, imports: Imports, clipboard: ClipboardState, desktop: DesktopState, };
+simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Array<RememberedDevice>, imports: Imports, clipboard: ClipboardState, desktop: DesktopState, upkeep: Upkeep, };

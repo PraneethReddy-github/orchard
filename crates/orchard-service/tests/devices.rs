@@ -11,6 +11,7 @@ use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
@@ -64,12 +65,15 @@ impl Fixture {
         );
         let no_display = || Err(ClipboardError::Unavailable(Reason::NoDisplay));
         let file = dir.path().join("clips.db");
-        let pasteboard = Pasteboard::new(hub.clone(), store, file, Box::new(no_display)).unwrap();
+        let pasteboard =
+            Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
+        let keeper = Keeper::new(hub.clone(), store).unwrap();
         let app = App {
             hub: hub.clone(),
             importer,
             gallery,
             pasteboard,
+            keeper,
             autostart: dir.path().join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))

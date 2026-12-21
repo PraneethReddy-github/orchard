@@ -3,6 +3,7 @@ import {
   DeviceMobileIcon,
   DeviceTabletIcon,
   GearSixIcon,
+  HardDrivesIcon,
   ImagesIcon,
 } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
@@ -15,10 +16,11 @@ import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
 import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
+import { StoragePage } from './ui/StoragePage'
 import { TransferStrip } from './ui/TransferStrip'
 import { TrustBadge } from './ui/TrustBadge'
 
-type Page = 'device' | 'photos' | 'clipboard' | 'settings'
+type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'settings'
 
 export function App() {
   const service = useService()
@@ -81,6 +83,16 @@ export function App() {
             <ClipboardTextIcon aria-hidden size={22} />
             {t('nav.clipboard')}
           </button>
+          <button
+            className="tab"
+            aria-current={page === 'storage'}
+            onClick={() => {
+              setPage('storage')
+            }}
+          >
+            <HardDrivesIcon aria-hidden size={22} />
+            {t('nav.storage')}
+          </button>
           {snapshot.connected.length === 0 && (
             <button
               className="tab"
@@ -136,6 +148,8 @@ export function App() {
           />
         ) : page === 'clipboard' ? (
           <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
+        ) : page === 'storage' ? (
+          <StoragePage snapshot={snapshot} />
         ) : device ? (
           <DevicePage
             key={device.udid}

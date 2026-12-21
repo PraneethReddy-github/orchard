@@ -9,12 +9,15 @@ use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::catalog::{Filter, Place};
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
-use orchard_core::protocol::{ErrorCode, PictureSize, Reply, Request, Snapshot, Started};
+use orchard_core::protocol::{
+    ErrorCode, FolderState, PictureSize, Reply, Request, Snapshot, Started, What,
+};
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
@@ -52,12 +55,15 @@ impl Service {
         );
         let no_display = || Err(ClipboardError::Unavailable(Reason::NoDisplay));
         let file = dir.join("clips.db");
-        let pasteboard = Pasteboard::new(hub.clone(), store, file, Box::new(no_display)).unwrap();
+        let pasteboard =
+            Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
+        let keeper = Keeper::new(hub.clone(), store).unwrap();
         let app = App {
             hub: hub.clone(),
             importer: importer.clone(),
             gallery,
             pasteboard,
+            keeper,
             autostart: dir.join("autostart"),
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();
@@ -680,4 +686,253 @@ async fn a_forgotten_device_leaves_no_list_and_starts_over_when_trusted_again() 
         .await
         .unwrap();
     until(&mut updates, |s| new_files(s).is_some_and(|new| new > 0)).await;
+}
+
+/// Waits until a folder is idle and gives its state.
+async fn idle(service: &Service, id: &str) -> FolderState {
+    // A new subscription starts with the present state, so nothing older is seen.
+    let updates = &mut service.updates().await;
+    let folder = |s: &Snapshot| s.upkeep.folders.get(id).cloned().unwrap_or_default();
+    let snapshot = until(updates, |s| folder(s).task.is_none()).await;
+    folder(&snapshot)
+}
+
+async fn items(service: &Service, id: &str) -> Vec<(String, What)> {
+    let request = Request::UpkeepItems {
+        id: id.into(),
+        offset: 0,
+        limit: 100,
+    };
+    match service.call(request).await.unwrap() {
+        Reply::UpkeepItems { items, .. } => items.into_iter().map(|i| (i.path, i.what)).collect(),
+        other => panic!("wrong reply: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_copy_is_compared_updated_checked_and_undone() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let job = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, job) == Some(JobState::Done)).await;
+
+    let folder = files.dir.path().join("copy");
+    std::fs::create_dir(&folder).unwrap();
+    let add = |confirmed| Request::AddReplica {
+        archive: archive.id.clone(),
+        path: folder.to_str().unwrap().into(),
+        confirmed,
+    };
+    // Both folders of this test are on one drive, which is worth a question.
+    let refused = service.call(add(false)).await.unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Refused(f) if f.code == ErrorCode::NeedsConfirmation),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    let Reply::Replica(replica) = service.call(add(true)).await.unwrap() else {
+        panic!("no second copy");
+    };
+    let id = replica.id.clone();
+    let done = |request| {
+        let service = &service;
+        async move {
+            service
+                .call(request)
+                .await
+                .map(|reply| assert_eq!(reply, Reply::Done))
+        }
+    };
+    let preview = || Request::PreviewReplica {
+        id: id.clone(),
+        contents: true,
+    };
+    let apply = |plan, displace| Request::ApplyReplica {
+        id: id.clone(),
+        plan,
+        displace,
+    };
+
+    done(preview()).await.unwrap();
+    let plan = idle(&service, &id).await.plan.unwrap();
+    assert_eq!((plan.totals.new, plan.totals.changed), (3, 0));
+    // Nothing was written yet, and a plan that was never shown is refused.
+    assert!(!folder.join("Test phone").exists());
+    assert!(done(apply(plan.number + 1, false)).await.is_err());
+    done(apply(plan.number, false)).await.unwrap();
+    let synced = idle(&service, &id).await.synced.unwrap();
+    assert_eq!((synced.written, synced.failed, synced.ended), (3, 0, None));
+    assert!(done(apply(plan.number, false)).await.is_err());
+
+    let check = || Request::CheckFolder {
+        id: id.clone(),
+        contents: true,
+    };
+    done(check()).await.unwrap();
+    let checked = idle(&service, &id).await.checked.unwrap();
+    assert_eq!((checked.files, checked.problems), (3, 0));
+
+    // Damage of the same size, and a file of its own.
+    let (path, what) = {
+        let found = walk(&folder)
+            .into_iter()
+            .find(|p| p.ends_with("IMG_0001.HEIC"));
+        (found.unwrap(), vec![7u8; 1000])
+    };
+    std::fs::write(&path, &what).unwrap();
+    std::fs::write(folder.join("mine.txt"), "mine").unwrap();
+    done(check()).await.unwrap();
+    assert_eq!(idle(&service, &id).await.checked.unwrap().problems, 1);
+    let name = path
+        .strip_prefix(&folder)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(items(&service, &id).await, [(name.clone(), What::Damaged)]);
+
+    done(preview()).await.unwrap();
+    let plan = idle(&service, &id).await.plan.unwrap();
+    assert_eq!((plan.totals.changed, plan.totals.replica_only), (1, 1));
+    done(apply(plan.number, true)).await.unwrap();
+    let synced = idle(&service, &id).await.synced.unwrap();
+    assert_eq!((synced.written, synced.moved_aside), (1, 2));
+    assert_eq!(std::fs::read(&path).unwrap().len(), 1000);
+    assert_ne!(std::fs::read(&path).unwrap(), what);
+    assert!(!folder.join("mine.txt").exists());
+
+    let displaced = Request::Displaced {
+        id: id.clone(),
+        offset: 0,
+        limit: 10,
+    };
+    let Reply::Displaced { files: aside, .. } = service.call(displaced).await.unwrap() else {
+        panic!("no list");
+    };
+    let mine = aside.iter().find(|d| d.path == "mine.txt").unwrap();
+    assert_eq!(aside.len(), 2);
+    done(Request::Restore {
+        id: id.clone(),
+        run: mine.run.clone(),
+        path: mine.path.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(folder.join("mine.txt")).unwrap(), b"mine");
+
+    // Leaving the list leaves the files, and the folder is recognized later.
+    done(Request::RemoveReplica { id: id.clone() })
+        .await
+        .unwrap();
+    assert!(path.exists());
+    let Reply::Replica(again) = service.call(add(false)).await.unwrap() else {
+        panic!("no second copy");
+    };
+    assert_eq!(again.id, id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_applied_once_and_a_check_takes_it_away() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let job = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, job) == Some(JobState::Done)).await;
+    let folder = files.dir.path().join("copy");
+    std::fs::create_dir(&folder).unwrap();
+    let add = Request::AddReplica {
+        archive: archive.id.clone(),
+        path: folder.to_str().unwrap().into(),
+        confirmed: true,
+    };
+    let Reply::Replica(replica) = service.call(add).await.unwrap() else {
+        panic!("no second copy");
+    };
+    let id = replica.id;
+    let preview = || Request::PreviewReplica {
+        id: id.clone(),
+        contents: false,
+    };
+    // Several windows press the button at the same moment, and a later one may come
+    // after the first has finished.
+    for round in 0..15 {
+        service.call(preview()).await.unwrap();
+        let plan = idle(&service, &id).await.plan.unwrap();
+        let apply = || {
+            service.call(Request::ApplyReplica {
+                id: id.clone(),
+                plan: plan.number,
+                displace: false,
+            })
+        };
+        let (a, b, c, d) = tokio::join!(apply(), apply(), apply(), apply());
+        let started = [a, b, c, d].iter().filter(|r| r.is_ok()).count();
+        assert_eq!(started, 1, "round {round}");
+        idle(&service, &id).await;
+    }
+    assert_eq!(idle(&service, &id).await.synced.unwrap().written, 0);
+
+    // A check leaves no plan behind, and so no button for a list that is not its own.
+    std::fs::write(files.archive().join("later.txt"), "x").unwrap();
+    service.call(preview()).await.unwrap();
+    let plan = idle(&service, &id).await.plan.unwrap();
+    let check = Request::CheckFolder {
+        id: id.clone(),
+        contents: false,
+    };
+    service.call(check).await.unwrap();
+    assert!(idle(&service, &id).await.plan.is_none());
+    let apply = Request::ApplyReplica {
+        id: id.clone(),
+        plan: plan.number,
+        displace: false,
+    };
+    assert!(service.call(apply).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_second_copy_is_a_problem_and_no_reason_to_write() {
+    let files = Files::new();
+    let (service, _updates, archive) = ready(&files, 0).await;
+    let folder = files.dir.path().join("copy");
+    std::fs::create_dir(&folder).unwrap();
+    let add = Request::AddReplica {
+        archive: archive.id.clone(),
+        path: folder.to_str().unwrap().into(),
+        confirmed: true,
+    };
+    let Reply::Replica(replica) = service.call(add).await.unwrap() else {
+        panic!("no second copy");
+    };
+    // The drive was unplugged and only its mount folder is left.
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let preview = Request::PreviewReplica {
+        id: replica.id.clone(),
+        contents: false,
+    };
+    service.call(preview).await.unwrap();
+    let state = idle(&service, &replica.id).await;
+    assert!(state.plan.is_none());
+    assert!(
+        state
+            .problem
+            .unwrap()
+            .contains("drive may not be connected")
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+fn walk(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path());
+    entries
+        .flat_map(|path| {
+            if path.is_dir() {
+                walk(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }

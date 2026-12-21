@@ -1,6 +1,6 @@
 /** Checks each device state in the real app and keeps a screenshot of it. */
 import assert from "node:assert/strict";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { phone, tablet } from "./devices.mjs";
 import { App, until } from "./driver.mjs";
@@ -55,7 +55,7 @@ const scenes = {
   async second({ start }) {
     const app = await start({ devices: [phone, tablet], size: small });
     await app.sees("Mara’s iPhone");
-    await app.run(`document.querySelectorAll('.tab')[3].click()`);
+    await app.openDevice(1);
     await app.sees("Not offered by this device");
     await app.shoot("tablet-1366-light");
     assert.match(
@@ -77,8 +77,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    // Photos, Clipboard, the device, Settings, then the only action.
-    for (let i = 0; i < 5; i++) await app.press(TAB);
+    // Photos, Clipboard, Storage, the device, Settings, then the only action.
+    for (let i = 0; i < 6; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -97,7 +97,7 @@ const scenes = {
     await app.click("Ask to trust this computer");
     await app.sees("Declined");
     await app.shoot("declined-720-light");
-    await app.run(`document.querySelectorAll('.tab')[3].click()`);
+    await app.openDevice(1);
     await app.sees("Enter the passcode");
     await app.shoot("locked-720-light");
   },
@@ -275,17 +275,6 @@ const scenes = {
     await app.shoot("photos-selected-720-light");
   },
 
-  async desktop({ start }) {
-    const app = await start({ devices: [phone], size: small });
-    await app.click("Settings");
-    await app.click("Keyboard shortcuts that work in every program");
-    // Nothing of a desktop runs here, and the page says so instead of pretending.
-    await app.sees("no place for such icons");
-    await app.sees("does not offer this to programs");
-    await app.click("Start in the background when I log in");
-    await app.shoot("settings-desktop-1366-light");
-  },
-
   async clipboard({ start }) {
     const app = await start({ devices: [phone], size: small });
     await app.click("Clipboard");
@@ -364,6 +353,75 @@ const scenes = {
     await until("only the pinned entry", () =>
       app.run(`document.querySelectorAll('.entry').length === 1`),
     );
+  },
+
+  async storage({ start }) {
+    const files = {
+      "photos/.keep": "",
+      "second/.keep": "",
+      ...camera({ "IMG_0003.MOV": 3e6 }),
+    };
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: small,
+      files,
+    });
+    await app.click("Storage");
+    await app.sees("No folder for your photos yet");
+    await app.shoot("storage-empty-1366-light");
+    const [folder, second] = ["photos", "second"].map((f) => join(app.home, f));
+    assert.equal((await app.cli("import", folder)).code, 0);
+    await app.sees("No second copy");
+    await app.shoot("storage-single-1366-light");
+    await app.click("Check every file");
+    await app.sees("4 files are unchanged.");
+    for (const f of [folder, second]) await rm(join(f, ".keep"));
+    const { archives } = (await app.request("snapshot")).data.imports;
+    const params = { archive: archives[0].id, path: second, confirmed: true };
+    assert.equal((await app.request("add_replica", params)).kind, "replica");
+    await app.click("Compare with the archive");
+    await app.sees("Copy 4 new files");
+    await app.shoot("storage-plan-1366-light");
+    await app.click("Update the copy");
+    await app.sees("4 files written and read back.");
+    const copied = await app.cli("--json", "verify", second);
+    assert.equal(JSON.parse(copied.out).verified, 4, copied.out);
+    // Damage that leaves the size as it was.
+    const names = await readdir(second, { recursive: true });
+    const damaged = names.find((name) => name.endsWith("IMG_0002.JPG"));
+    await writeFile(join(second, damaged), Buffer.alloc(2e5, 77));
+    await app.run(`document.querySelectorAll('.pair > section')[1]
+      .querySelectorAll('button').forEach((b) => b.innerText === 'Check every file' && b.click())`);
+    await app.sees("1 file is missing or damaged.");
+    await app.run(
+      `[...document.querySelectorAll('summary')].find((s) => s.innerText === 'Show files').click()`,
+    );
+    await app.sees("damaged");
+    await app.shoot("storage-damaged-1366-light");
+    await app.click("Compare with the archive");
+    await app.sees("Replace 1 file that differs");
+    await app.click("Update the copy");
+    await app.sees("1 moved aside.");
+    await app.sees("Not checked since the last update.");
+    const same = await app.cli("replica", "sync", folder, second);
+    assert.equal(same.code, 0, same.out);
+    assert.match(same.out, /^4 files are equal/);
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Storage");
+    await app.sees("1 moved aside.");
+    await app.shoot("storage-updated-1366-dark");
+  },
+
+  async desktop({ start }) {
+    const app = await start({ devices: [phone], size: small });
+    await app.click("Settings");
+    await app.click("Keyboard shortcuts that work in every program");
+    // Nothing of a desktop runs here, and the page says so instead of pretending.
+    await app.sees("no place for such icons");
+    await app.sees("does not offer this to programs");
+    await app.click("Start in the background when I log in");
+    await app.shoot("settings-desktop-1366-light");
   },
 
   async window_only({ start }) {

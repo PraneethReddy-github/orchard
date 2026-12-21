@@ -8,7 +8,7 @@ use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust
 use orchard_core::product;
 use orchard_core::protocol::{
     Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, Failure, Health, Imports,
-    Snapshot,
+    Snapshot, Upkeep,
 };
 use orchard_core::store::{DesktopSettings, RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -69,6 +69,7 @@ struct State {
     imports: Imports,
     clipboard: ClipboardState,
     desktop: DesktopState,
+    upkeep: Upkeep,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -105,6 +106,7 @@ impl Hub {
             imports: Imports::default(),
             clipboard: ClipboardState::default(),
             desktop: DesktopState::default(),
+            upkeep: Upkeep::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -118,6 +120,7 @@ impl Hub {
                 imports: Imports::default(),
                 clipboard: ClipboardState::default(),
                 desktop: DesktopState::default(),
+                upkeep: Upkeep::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -140,6 +143,12 @@ impl Hub {
     pub fn set_imports(&self, imports: Imports) {
         let mut state = self.lock();
         state.imports = imports;
+        self.publish(&state);
+    }
+
+    pub fn set_upkeep(&self, upkeep: Upkeep) {
+        let mut state = self.lock();
+        state.upkeep = upkeep;
         self.publish(&state);
     }
 
@@ -496,6 +505,7 @@ impl Hub {
                 imports: state.imports.clone(),
                 clipboard: state.clipboard.clone(),
                 desktop: state.desktop,
+                upkeep: state.upkeep.clone(),
             };
             if *current == next {
                 return false;

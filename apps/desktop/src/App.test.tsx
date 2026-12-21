@@ -121,6 +121,7 @@ function importing(imports: Imports, ...devices: ConnectedDevice[]): Service {
       revision: 0,
     },
     desktop: { no_tray: true, no_shortcuts: false, no_notifications: false },
+    upkeep: { replicas: [], folders: {} },
   }
   return { state: 'connected', snapshot }
 }

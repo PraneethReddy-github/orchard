@@ -742,7 +742,9 @@ impl Importer {
             Some(record) => Archive::open(Path::new(&record.path), id).map_err(|e| match e {
                 ArchiveError::Different => WaitFor::RightDrive,
                 ArchiveError::Io(_) => WaitFor::Writable,
-                ArchiveError::NotAnArchive | ArchiveError::Unavailable(_) => WaitFor::Drive,
+                ArchiveError::NotAnArchive
+                | ArchiveError::SecondCopy
+                | ArchiveError::Unavailable(_) => WaitFor::Drive,
             }),
         })
     }
@@ -769,26 +771,8 @@ impl Importer {
             code: ErrorCode::ArchiveUnavailable,
             message: format!("This folder cannot be used: {reason}."),
         };
-        let folder = Path::new(path);
-        if !folder.is_absolute() {
-            return Err(unavailable("a full path is needed".into()));
-        }
-        let folder = folder
-            .canonicalize()
-            .map_err(|e| unavailable(e.to_string()))?;
-        let path = folder
-            .to_str()
-            .ok_or_else(|| unavailable("its name is not valid text".into()))?;
-        let read = |path| std::fs::read_to_string(path).unwrap_or_default();
-        let mounted = read("/proc/self/mountinfo");
-        if is_on_a_device(&folder, &mounted) {
-            return Err(unavailable("it is on a phone or tablet".into()));
-        }
-        if lacks_its_drive(&folder, &read("/etc/fstab"), &mounted) {
-            return Err(unavailable(
-                "the drive that belongs there is not connected".into(),
-            ));
-        }
+        let folder = usable_folder(path).map_err(unavailable)?;
+        let path = &*folder.to_string_lossy();
         let archive = Archive::create(&folder, &uuid::Uuid::new_v4().to_string())
             .map_err(|e| unavailable(e.to_string()))?;
         lock(&self.store)
@@ -1136,6 +1120,27 @@ fn has_room(archive: &Archive, request: &Job) -> bool {
     archive.free_bytes().map_or(true, |free| {
         free >= missing_bytes(archive, request) + RESERVE
     })
+}
+
+/// The real path of a folder that may hold an archive or a copy of one.
+pub fn usable_folder(path: &str) -> Result<PathBuf, String> {
+    let folder = Path::new(path);
+    if !folder.is_absolute() {
+        return Err("a full path is needed".into());
+    }
+    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    if folder.to_str().is_none() {
+        return Err("its name is not valid text".into());
+    }
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let mounted = read("/proc/self/mountinfo");
+    if is_on_a_device(&folder, &mounted) {
+        return Err("it is on a phone or tablet".into());
+    }
+    if lacks_its_drive(&folder, &read("/etc/fstab"), &mounted) {
+        return Err("the drive that belongs there is not connected".into());
+    }
+    Ok(folder)
 }
 
 /// Nothing is ever written to a device, also not through another program's mount.
