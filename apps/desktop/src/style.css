@@ -1057,6 +1057,63 @@ main .years button {
   align-items: center;
 }
 
+.bell {
+  align-self: center;
+  flex: none;
+  min-width: 2.5rem;
+  padding: 0.5rem;
+  border-color: transparent;
+  background: transparent;
+}
+
+.activity .made .caution,
+.activity .made .fact,
+.backups .made .fact {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+}
+
+.activity .made svg,
+.backups .made .fact svg {
+  flex: none;
+}
+
+dialog.activity {
+  display: none;
+}
+
+dialog.activity[open] {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.activity .quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.activity .made {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity .made > li {
+  display: grid;
+  gap: 0.125rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.activity .check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
 dialog.rule form,
 dialog.rule fieldset {
   display: grid;
@@ -2039,6 +2096,22 @@ input[type='radio'].hue {
 
   .tab > svg {
     display: none;
+  }
+
+  /* Beside the bell there is only room for its picture. The name stays for screen readers. */
+  header > .tab {
+    min-width: 2.5rem;
+    padding-inline: 0.5rem;
+    font-size: 0;
+  }
+
+  header > .tab > svg {
+    display: block;
+  }
+
+  .bell {
+    min-width: 2rem;
+    padding: 0.25rem;
   }
 
   .tab-name {

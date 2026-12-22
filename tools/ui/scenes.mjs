@@ -512,6 +512,11 @@ const scenes = {
     await app.run(`document.querySelector('.backups summary').click()`);
     await app.sees("3 files read and sound.");
     await app.shoot("rules-1366-light");
+    await app.click("Activity");
+    await app.sees("3 files imported from Mara’s iPhone");
+    await app.sees("Save new photos: Done");
+    await app.shoot("activity-1366-light");
+    await app.click("Close");
     const again = await app.cli("rules", "run", "save new photos");
     assert.equal(again.code, 0, again.out);
     assert.match(again.out, /done\. Nothing new to import\./);

@@ -14,6 +14,7 @@ import type { Filter } from './bindings/Filter'
 import { t } from './messages'
 import { useService, useWantedPage } from './service'
 import { useSettings } from './settings'
+import { Activity } from './ui/Activity'
 import { ClipboardPage } from './ui/ClipboardPage'
 import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
@@ -152,6 +153,7 @@ export function App() {
           ))}
         </nav>
         {snapshot.simulated && <strong className="simulated">{t('simulated')}</strong>}
+        <Activity snapshot={snapshot} onOpen={setPage} />
         <button
           className="tab"
           aria-current={page === 'settings'}
