@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions, OpenOptionsExt};
@@ -184,10 +184,10 @@ fn describe(udid: &str, facts: Option<&Dictionary>) -> Dictionary {
             info.insert(name.into(), value.clone());
         }
     }
-    info.insert(
-        "Last Backup Date".into(),
-        Value::Date(SystemTime::now().into()),
-    );
+    // Other programs cannot read a date with parts of a second.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = UNIX_EPOCH + Duration::from_secs(now.map_or(0, |now| now.as_secs()));
+    info.insert("Last Backup Date".into(), Value::Date(now.into()));
     info.insert("Target Identifier".into(), udid.into());
     info.insert("Target Type".into(), "Device".into());
     info.insert("Unique Identifier".into(), udid.to_uppercase().into());

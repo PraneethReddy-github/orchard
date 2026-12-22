@@ -48,6 +48,8 @@ pub enum ContentsError {
     TooOld,
     #[error("{0} is not in this backup")]
     Missing(String),
+    #[error("devices put calls only into encrypted backups, and this one is not encrypted")]
+    OnlyEncrypted,
     #[error("a part of the backup is damaged: {0}")]
     Damaged(&'static str),
     #[error("a list in the backup has an unknown format: {0}")]
@@ -85,6 +87,7 @@ pub struct Stored {
     /// Below the domain, without a slash at the start.
     pub path: String,
     pub kind: Kind,
+    /// When the device made its list. A database in use may have been stored with another size.
     pub size: u64,
     /// Unix milliseconds.
     pub modified: i64,
@@ -157,7 +160,16 @@ impl Contents {
             ));
         }
         let apps = manifest.get("Applications").and_then(Value::as_dictionary);
-        let apps = apps.map(|apps| apps.keys().cloned().collect());
+        // The list also names the extensions of every app and the folders that apps share.
+        let is_app = |about: &Value| {
+            let about = about.as_dictionary();
+            let class = about.and_then(|about| about.get("ContainerContentClass"));
+            class.is_none_or(|class| class.as_string() == Some("Data/Application"))
+        };
+        let apps = apps.map(|apps| {
+            let apps = apps.iter().filter(|(_, about)| is_app(about));
+            apps.map(|(id, _)| id.clone()).collect()
+        });
         Ok(Self {
             folder: folder.to_owned(),
             list: Mutex::new(list),
@@ -168,6 +180,10 @@ impl Contents {
 
     fn list(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.keys.is_some()
     }
 
     pub fn find(&self, domain: &str, path: &str) -> Result<Option<Stored>, ContentsError> {
@@ -274,40 +290,50 @@ impl Contents {
             }
             _ => None,
         };
-        let mut left = stored.size;
+        let length = file.metadata()?.len();
+        if length == 0 && stored.size > 0 {
+            return Err(ContentsError::Damaged("a file is empty"));
+        }
+        if decryptor.is_some() && !length.is_multiple_of(BLOCK as u64) {
+            return Err(ContentsError::Damaged("a file ends too early"));
+        }
+        let mut left = length;
+        let mut written = 0;
         let mut chunk = vec![0; CHUNK];
-        loop {
+        while left > 0 {
             if stop.load(Ordering::Relaxed) {
                 return Err(ContentsError::Stopped);
             }
-            let read = fill(&mut file, &mut chunk)?;
-            let part = &mut chunk[..read];
-            if let Some(decryptor) = &mut decryptor {
-                if read % BLOCK != 0 {
-                    return Err(ContentsError::Damaged("a file ends too early"));
-                }
-                decrypt(decryptor, part);
+            let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(CHUNK);
+            let part = &mut chunk[..wanted];
+            if fill(&mut file, part)? < wanted {
+                return Err(ContentsError::Damaged("a file ends too early"));
             }
-            // Encrypted files are filled up to whole blocks.
-            let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(read);
-            to.write_all(&part[..wanted])?;
             left -= wanted as u64;
-            if read < CHUNK || left == 0 {
-                break;
+            let mut whole = wanted;
+            if let Some(decryptor) = &mut decryptor {
+                decrypt(decryptor, part);
+                if left == 0 {
+                    whole -= match filling(part) {
+                        Some(count) => count,
+                        None if length == stored.size => 0,
+                        None => return Err(ContentsError::Damaged("a file ends too early")),
+                    };
+                }
             }
+            to.write_all(&part[..whole])?;
+            written += whole as u64;
         }
-        if left > 0 {
-            return Err(ContentsError::Damaged("a file is shorter than it was"));
-        }
-        Ok(stored.size)
+        Ok(written)
     }
 
     pub fn read(&self, stored: &Stored) -> Result<Vec<u8>, ContentsError> {
         if stored.size > LARGEST {
             return Err(ContentsError::Damaged("a file is too large to be read"));
         }
-        let mut content = Vec::new();
+        let mut content = Bounded(Vec::new());
         self.extract(stored, &mut content, &AtomicBool::new(false))?;
+        let content = content.0;
         Ok(content)
     }
 
@@ -407,6 +433,34 @@ fn cipher(key: &Key) -> Decryptor {
 fn decrypt(decryptor: &mut Decryptor, whole_blocks: &mut [u8]) {
     for block in whole_blocks.chunks_exact_mut(BLOCK) {
         decryptor.decrypt_block_mut(GenericArray::from_mut_slice(block));
+    }
+}
+
+/// How many bytes only fill up the last block of an encrypted file. Each of them holds that
+/// number, which also shows that the end is the real one.
+fn filling(end: &[u8]) -> Option<usize> {
+    let count = usize::from(*end.last()?);
+    let is_whole = (1..=BLOCK).contains(&count)
+        && end.len() >= count
+        && end[end.len() - count..]
+            .iter()
+            .all(|b| usize::from(*b) == count);
+    is_whole.then_some(count)
+}
+
+/// Memory for a file whose listed size may be wrong.
+struct Bounded(Vec<u8>);
+
+impl Write for Bounded {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if (self.0.len() + data.len()) as u64 > LARGEST {
+            return Err(io::Error::other("a file is too large to be read"));
+        }
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -711,6 +765,12 @@ pub mod fixture {
         for (domain, ..) in files {
             if let Some(app) = domain.strip_prefix("AppDomain-") {
                 apps.insert(app.into(), Dictionary::new().into());
+                let mut part = Dictionary::new();
+                part.insert(
+                    "ContainerContentClass".into(),
+                    "Data/PluginKitPlugin".into(),
+                );
+                apps.insert(format!("{app}.widget"), part.into());
             }
         }
         manifest.insert("Applications".into(), apps.into());
@@ -763,7 +823,7 @@ mod tests {
             (
                 "AppDomain-org.example",
                 "Documents/b/c.txt",
-                vec![5; CHUNK * 2],
+                vec![85; CHUNK * 2],
             ),
             ("AppDomain-org.example", "Documents/b/empty", Vec::new()),
             ("AppDomain-org.example", "Documents.old", vec![1; 16]),
@@ -812,6 +872,23 @@ mod tests {
             assert_eq!(four, 4);
             assert!(database.execute("DELETE FROM t", []).is_err());
             assert!(contents.database("HomeDomain", "y.db").unwrap().is_none());
+        }
+    }
+
+    /// A device lists its files first, and stores databases that are in use later.
+    #[test]
+    fn a_file_that_changed_during_the_backup_is_read_as_it_was_stored() {
+        for password in [None, Some("right")] {
+            for listed in [0, 1, 15, 4096, 8192, 8208, 1_000_000] {
+                let at = tempfile::tempdir().unwrap();
+                let content = fixture::database("CREATE TABLE t (a); INSERT INTO t VALUES (4)");
+                let files = [("HomeDomain", "x.db", content.clone())];
+                fixture::write(at.path(), &files, password);
+                let contents = Contents::open(at.path(), password).unwrap();
+                let mut stored = contents.find("HomeDomain", "x.db").unwrap().unwrap();
+                stored.size = listed;
+                assert!(contents.read(&stored).unwrap() == content, "{listed}");
+            }
         }
     }
 

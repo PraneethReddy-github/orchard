@@ -229,9 +229,10 @@ impl Database {
         needed: &[&str],
     ) -> Result<Self, ContentsError> {
         let (domain, path) = kind.database();
-        let inner = contents
-            .database(domain, path)?
-            .ok_or_else(|| ContentsError::Missing(path.into()))?;
+        let inner = contents.database(domain, path)?.ok_or_else(|| match kind {
+            PersonalKind::Calls if !contents.is_encrypted() => ContentsError::OnlyEncrypted,
+            _ => ContentsError::Missing(path.into()),
+        })?;
         for table in needed {
             if !has_table(&inner, table)? {
                 return Err(ContentsError::Damaged(
@@ -1454,6 +1455,11 @@ mod tests {
             Err(ContentsError::Damaged(_))
         ));
         assert!(matches!(notes(&contents), Err(ContentsError::Missing(_))));
+        assert!(matches!(calls(&contents), Err(ContentsError::Missing(_))));
+        let at = tempfile::tempdir().unwrap();
+        write(at.path(), &[], None);
+        let plain = Contents::open(at.path(), None).unwrap();
+        assert!(matches!(calls(&plain), Err(ContentsError::OnlyEncrypted)));
         let small = "CREATE TABLE ABPerson (First TEXT); INSERT INTO ABPerson VALUES ('Ada');
                      CREATE TABLE ABMultiValue (UID INTEGER, record_id INTEGER, property INTEGER,
                         label INTEGER, value TEXT)";
