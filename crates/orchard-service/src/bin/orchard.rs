@@ -15,6 +15,7 @@ use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::explore::{Entry, EntryKind, FilePlace};
 use orchard_core::extract::Wanted;
+use orchard_core::inspect::{Inspected, LeftOut};
 use orchard_core::paths::Paths;
 use orchard_core::personal::{self, PersonalKind};
 use orchard_core::protocol::{
@@ -146,6 +147,17 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Look into a device when something is wrong. Nothing here changes it.
+    #[command(subcommand)]
+    Inspect(InspectCommand),
+    /// Ask for a password in the window. It guards nothing else in this account.
+    Lock {
+        /// `off` also helps if the password was forgotten.
+        switch: Option<Switch>,
+        /// Minutes without input after which the window locks, 0 for only at its start.
+        #[arg(long, default_value_t = 5)]
+        minutes: u16,
+    },
     /// Things that happen by themselves. Without more it lists the rules and what they did.
     #[command(subcommand)]
     Rules(RulesCommand),
@@ -178,6 +190,64 @@ enum Command {
     /// Keep a second copy of an archive. Works offline and without the service.
     #[command(subcommand)]
     Replica(ReplicaCommand),
+}
+
+#[derive(Subcommand)]
+enum InspectCommand {
+    /// List the apps on a device.
+    Apps {
+        #[command(flatten)]
+        device: Chosen,
+        /// Also those that belong to the system.
+        #[arg(long)]
+        all: bool,
+    },
+    /// List crash reports, newest first, or save some of them.
+    Crashes {
+        /// Reports to save, as the list names them.
+        #[arg(requires = "to")]
+        paths: Vec<String>,
+        #[command(flatten)]
+        save: SaveTo,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Read what a device writes into its log. It can show names, addresses and what apps do.
+    Log {
+        #[arg(long, default_value_t = 10)]
+        seconds: u16,
+        /// Confirms that private things may be shown.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        save: SaveTo,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Save a picture of the screen, which only some devices offer.
+    Screenshot {
+        #[command(flatten)]
+        save: SaveTo,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Save facts about a device as JSON, with masked identifiers.
+    Summary {
+        #[command(flatten)]
+        save: SaveTo,
+        #[command(flatten)]
+        device: Chosen,
+    },
+}
+
+#[derive(clap::Args)]
+struct SaveTo {
+    /// Save into this folder.
+    #[arg(long)]
+    to: Option<PathBuf>,
+    /// Leave names, addresses and identifiers in the saved file.
+    #[arg(long, requires = "to")]
+    plain: bool,
 }
 
 #[derive(Subcommand)]
@@ -696,6 +766,33 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 );
             }
         }
+        Command::Lock { switch, minutes } => {
+            match switch {
+                Some(Switch::On) => {
+                    let new = tokio::task::spawn_blocking(|| ask_password(true)).await??;
+                    let request = Request::SetAppLock {
+                        present: None,
+                        new: Some(Hidden(new)),
+                        minutes,
+                    };
+                    client.call(request).await?;
+                }
+                Some(Switch::Off) => {
+                    client.call(Request::RemoveAppLock).await?;
+                }
+                None => {}
+            }
+            let Reply::AppLock(minutes) = client.call(Request::AppLock).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            match minutes {
+                _ if json => print_json(&serde_json::json!({ "minutes": minutes }))?,
+                None => println!("off"),
+                Some(0) => println!("on, at the start of the window"),
+                Some(minutes) => println!("on, after {minutes} min without input"),
+            }
+        }
+        Command::Inspect(command) => inspect(command, &mut client, json).await?,
         Command::Rules(command) => return rules(command, &mut client, &socket, json).await,
         Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
         Command::Phones => {
@@ -1371,6 +1468,126 @@ fn background(switch: Option<Switch>, json: bool) -> anyhow::Result<ExitCode> {
         println!("{}", if on { "on" } else { "off" });
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn inspect(command: InspectCommand, client: &mut Client, json: bool) -> anyhow::Result<()> {
+    let (udid, what, save) = match command {
+        InspectCommand::Apps { device, all } => {
+            let udid = device.find(client).await?;
+            let request = Request::InstalledApps { udid };
+            let Reply::InstalledApps(mut apps) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            apps.retain(|app| all || !app.is_system);
+            if json {
+                return print_json(&apps);
+            }
+            for app in &apps {
+                let version = app.version.as_deref().unwrap_or("-");
+                println!(
+                    "{}  {}  {}",
+                    printable(&app.name),
+                    printable(version),
+                    printable(&app.id)
+                );
+            }
+            return Ok(());
+        }
+        InspectCommand::Crashes {
+            paths,
+            save,
+            device,
+        } => {
+            let udid = device.find(client).await?;
+            if save.to.is_none() {
+                let request = Request::CrashReports { udid };
+                let Reply::CrashReports(reports) = client.call(request).await? else {
+                    anyhow::bail!(UNEXPECTED);
+                };
+                if json {
+                    return print_json(&reports);
+                }
+                for report in &reports {
+                    println!("{}  {}", date(report.at), printable(&report.path));
+                }
+                return Ok(());
+            }
+            (udid, Inspected::Crashes { paths }, save)
+        }
+        InspectCommand::Log {
+            seconds,
+            yes,
+            save,
+            device,
+        } => {
+            anyhow::ensure!(
+                yes,
+                "the log can show names, addresses and what apps are used for: add --yes to read it"
+            );
+            let udid = device.find(client).await?;
+            let request = Request::ReadLog {
+                udid: udid.clone(),
+                seconds,
+                confirmed: yes,
+            };
+            let Reply::Log(page) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if page.is_cut {
+                eprintln!("orchard: there was too much, so the reading ended early");
+            }
+            if save.to.is_none() {
+                client.call(Request::ForgetLog { id: page.id }).await?;
+                if page.lines.len() < page.total {
+                    eprintln!(
+                        "orchard: the last {} of {} lines, --to saves all",
+                        page.lines.len(),
+                        page.total
+                    );
+                }
+                if json {
+                    return print_json(&page);
+                }
+                page.lines
+                    .iter()
+                    .for_each(|line| println!("{}", printable(line)));
+                return Ok(());
+            }
+            (udid, Inspected::Log { id: page.id }, save)
+        }
+        InspectCommand::Screenshot { save, device } => {
+            (device.find(client).await?, Inspected::Screenshot, save)
+        }
+        InspectCommand::Summary { save, device } => {
+            (device.find(client).await?, Inspected::Summary, save)
+        }
+    };
+    let to = std::path::absolute(save.to.context("say where to save it with --to")?)?;
+    let log = match what {
+        Inspected::Log { id } => Some(id),
+        _ => None,
+    };
+    let request = Request::SaveInspected {
+        udid,
+        what,
+        folder: to.to_str().context("its name is not valid text")?.into(),
+        plain: save.plain,
+    };
+    let saved = client.call(request).await;
+    if let Some(id) = log {
+        client.call(Request::ForgetLog { id }).await?;
+    }
+    let Reply::Saved { path, left_out } = saved? else {
+        anyhow::bail!(UNEXPECTED);
+    };
+    if json {
+        return print_json(&serde_json::json!({ "path": path, "left_out": left_out }));
+    }
+    println!("{}", printable(&path));
+    for LeftOut { path, reason } in &left_out {
+        eprintln!("orchard: left out {}: {reason}", printable(path));
+    }
+    Ok(())
 }
 
 async fn rules(

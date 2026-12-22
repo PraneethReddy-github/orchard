@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::inspect::{CrashReport, Inspected, InstalledApp, LeftOut};
+
 use crate::backup::{Backup, BackupDifference};
 use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
@@ -348,6 +350,50 @@ pub enum Request {
         offset: usize,
         limit: usize,
     },
+    InstalledApps {
+        udid: String,
+    },
+    DeveloperMode {
+        udid: String,
+    },
+    CrashReports {
+        udid: String,
+    },
+    /// Reads the log of a device for some seconds. Needs a confirmation, because it is private.
+    ReadLog {
+        udid: String,
+        seconds: u16,
+        confirmed: bool,
+    },
+    /// Drops a log that was read.
+    ForgetLog {
+        id: u64,
+    },
+    /// Whether the window asks for a password, and after how many minutes without input.
+    AppLock,
+    /// Sets or changes the password of the window. A change needs the present one.
+    SetAppLock {
+        #[cfg_attr(test, ts(as = "Option<String>"))]
+        present: Option<Hidden>,
+        #[cfg_attr(test, ts(as = "Option<String>"))]
+        new: Option<Hidden>,
+        minutes: u16,
+    },
+    Unlock {
+        #[cfg_attr(test, ts(as = "String"))]
+        password: Hidden,
+    },
+    /// Works without the password: it only guards the window, not this account.
+    RemoveAppLock,
+    /// Removes the small pictures that were made of photos. They are made again when needed.
+    ClearPictures,
+    /// Writes a file or a folder. What tells who somebody is goes away unless `plain` is set.
+    SaveInspected {
+        udid: String,
+        what: Inspected,
+        folder: String,
+        plain: bool,
+    },
     /// Apps on a device that share their documents.
     SharingApps {
         udid: String,
@@ -504,6 +550,17 @@ pub enum Exported {
     NotReached,
 }
 
+/// The end of a log that was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct LogPage {
+    pub id: u64,
+    pub total: usize,
+    /// There was too much of it, so the reading ended before its time.
+    pub is_cut: bool,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -572,6 +629,11 @@ pub enum Reply {
         more: bool,
     },
     SharingApps(Vec<SharingApp>),
+    InstalledApps(Vec<InstalledApp>),
+    DeveloperMode(Option<bool>),
+    CrashReports(Vec<CrashReport>),
+    Log(LogPage),
+    AppLock(Option<u16>),
     Files(Listing),
     Matches {
         matches: Vec<Match>,
@@ -579,6 +641,11 @@ pub enum Reply {
         more: bool,
     },
     FileDetails(Box<FileDetails>),
+    /// A file or a folder, and what could not be put there.
+    Saved {
+        path: String,
+        left_out: Vec<LeftOut>,
+    },
     /// A file on this computer.
     File {
         path: String,

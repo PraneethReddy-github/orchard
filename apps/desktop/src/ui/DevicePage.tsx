@@ -8,6 +8,7 @@ import { bytes, mask, percent } from '../format'
 import { t } from '../messages'
 import { call, failureText } from '../service'
 import { DeviceFigure } from './DeviceFigure'
+import { DeviceTools } from './DeviceTools'
 import { ImportPanel } from './ImportPanel'
 import { TrustBadge, trustIcons } from './TrustBadge'
 
@@ -91,6 +92,8 @@ export function DevicePage(props: {
         )}
 
         {facts && <FactList device={device} facts={facts} />}
+
+        {trust === 'trusted' && <DeviceTools udid={device.udid} />}
 
         {trust === 'trusted' && (
           <button className="plain" onClick={() => confirm.current?.showModal()}>

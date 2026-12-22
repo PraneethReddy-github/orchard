@@ -7,8 +7,9 @@ import type { DesktopState } from '../bindings/DesktopState'
 import type { Health } from '../bindings/Health'
 import { count, duration } from '../format'
 import { t } from '../messages'
+import { type Lock, LockFields } from './AppLock'
 import { CheckPanel } from './CheckPanel'
-import { call } from '../service'
+import { call, failureText } from '../service'
 import type { SettingsState } from '../settings'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -26,6 +27,7 @@ export function SettingsPage(props: {
   desktop: DesktopState
   error: SettingsState['error']
   clipboard: ClipboardState
+  lock: Lock
   onSave: SettingsState['save']
 }) {
   const { settings, error, onSave } = props
@@ -102,6 +104,8 @@ export function SettingsPage(props: {
           />
         </>
       )}
+      <LockFields lock={props.lock} />
+      <Pictures />
       <CheckPanel />
       {health && (
         <section>
@@ -115,6 +119,32 @@ export function SettingsPage(props: {
         </section>
       )}
     </div>
+  )
+}
+
+function Pictures() {
+  const [text, setText] = useState<string>()
+  return (
+    <fieldset className="stacked">
+      <legend>{t('pictures.title')}</legend>
+      <p className="quiet">{t('pictures.help')}</p>
+      <button
+        className="inline"
+        onClick={() => {
+          call({ method: 'clear_pictures' }).then(
+            () => {
+              setText(t('pictures.done'))
+            },
+            (reason: unknown) => {
+              setText(failureText(reason))
+            },
+          )
+        }}
+      >
+        {t('pictures.clear')}
+      </button>
+      <p role="status">{text}</p>
+    </fieldset>
   )
 }
 

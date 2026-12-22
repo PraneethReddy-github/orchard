@@ -3,10 +3,19 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { ClipboardState } from '../bindings/ClipboardState'
 import type { Settings } from '../bindings/Settings'
+import type { Lock } from './AppLock'
 import { SettingsPage } from './SettingsPage'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: () => Promise.resolve({ kind: 'done' }) }))
 
+const lock: Lock = {
+  state: 'open',
+  minutes: null,
+  failure: undefined,
+  lock: vi.fn(),
+  open: vi.fn(),
+  reload: vi.fn(),
+}
 const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
@@ -46,6 +55,7 @@ test('turning the history off says what is removed, and only then does it', asyn
       error={undefined}
       desktop={desktop}
       clipboard={state}
+      lock={lock}
       onSave={save}
     />,
   )
@@ -68,6 +78,7 @@ test('with nothing to lose the history is turned off at once', async () => {
       error={undefined}
       desktop={desktop}
       clipboard={empty}
+      lock={lock}
       onSave={save}
     />,
   )
@@ -83,6 +94,7 @@ test('a saved history that cannot be opened is reported', () => {
       error={undefined}
       desktop={desktop}
       clipboard={failed}
+      lock={lock}
       onSave={vi.fn()}
     />,
   )

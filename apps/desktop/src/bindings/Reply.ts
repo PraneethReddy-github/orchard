@@ -6,12 +6,16 @@ import type { BackupDifference } from "./BackupDifference";
 import type { BackupPage } from "./BackupPage";
 import type { Check } from "./Check";
 import type { Clip } from "./Clip";
+import type { CrashReport } from "./CrashReport";
 import type { Displaced } from "./Displaced";
 import type { ExportItem } from "./ExportItem";
 import type { Failed } from "./Failed";
 import type { FileDetails } from "./FileDetails";
 import type { Health } from "./Health";
+import type { InstalledApp } from "./InstalledApp";
+import type { LeftOut } from "./LeftOut";
 import type { Listing } from "./Listing";
+import type { LogPage } from "./LogPage";
 import type { Match } from "./Match";
 import type { Outline } from "./Outline";
 import type { Piece } from "./Piece";
@@ -25,11 +29,11 @@ import type { Trust } from "./Trust";
 import type { UpkeepItem } from "./UpkeepItem";
 import type { UsageReport } from "./UsageReport";
 
-export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "backup_difference", "data": BackupDifference } | { "kind": "backup_encryption", "data": boolean } | { "kind": "backup_contents", "data": BackupContents } | { "kind": "backup_items", "data": BackupPage } | { "kind": "restore_plan", "data": RestorePlan } | { "kind": "rule_preview", "data": Array<string> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "clips", "data": Array<Clip> } | { "kind": "clip_text", "data": string } | { "kind": "clip_picture", "data": string } | { "kind": "replica", "data": ReplicaRecord } | { "kind": "upkeep_items", "data": { items: Array<UpkeepItem>, more: boolean, } } | { "kind": "displaced", "data": { files: Array<Displaced>, more: boolean, } } | { "kind": "usage", "data": UsageReport } | { "kind": "export_items", "data": { items: Array<ExportItem>, more: boolean, } } | { "kind": "sharing_apps", "data": Array<SharingApp> } | { "kind": "files", "data": Listing } | { "kind": "matches", "data": { matches: Array<Match>, 
+export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "backup_difference", "data": BackupDifference } | { "kind": "backup_encryption", "data": boolean } | { "kind": "backup_contents", "data": BackupContents } | { "kind": "backup_items", "data": BackupPage } | { "kind": "restore_plan", "data": RestorePlan } | { "kind": "rule_preview", "data": Array<string> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "clips", "data": Array<Clip> } | { "kind": "clip_text", "data": string } | { "kind": "clip_picture", "data": string } | { "kind": "replica", "data": ReplicaRecord } | { "kind": "upkeep_items", "data": { items: Array<UpkeepItem>, more: boolean, } } | { "kind": "displaced", "data": { files: Array<Displaced>, more: boolean, } } | { "kind": "usage", "data": UsageReport } | { "kind": "export_items", "data": { items: Array<ExportItem>, more: boolean, } } | { "kind": "sharing_apps", "data": Array<SharingApp> } | { "kind": "installed_apps", "data": Array<InstalledApp> } | { "kind": "developer_mode", "data": boolean | null } | { "kind": "crash_reports", "data": Array<CrashReport> } | { "kind": "log", "data": LogPage } | { "kind": "app_lock", "data": number | null } | { "kind": "files", "data": Listing } | { "kind": "matches", "data": { matches: Array<Match>, 
 /**
  * The search ended before it saw everything.
  */
-more: boolean, } } | { "kind": "file_details", "data": FileDetails } | { "kind": "file", "data": { path: string, } } | { "kind": "pairing_code", "data": { code: string, 
+more: boolean, } } | { "kind": "file_details", "data": FileDetails } | { "kind": "saved", "data": { path: string, left_out: Array<LeftOut>, } } | { "kind": "file", "data": { path: string, } } | { "kind": "pairing_code", "data": { code: string, 
 /**
  * Unix milliseconds.
  */

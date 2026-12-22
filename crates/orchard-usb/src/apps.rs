@@ -65,7 +65,7 @@ impl UsbBus {
     }
 }
 
-fn sharing(id: String, facts: &Value) -> Option<SharingApp> {
+pub(crate) fn sharing(id: String, facts: &Value) -> Option<SharingApp> {
     let facts = facts.as_dictionary()?;
     let shares = match facts.get("UIFileSharingEnabled")? {
         Value::Boolean(on) => *on,

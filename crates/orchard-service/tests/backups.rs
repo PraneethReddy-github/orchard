@@ -74,6 +74,7 @@ fn device(phone: &Path, chunk_delay_ms: u64, used: u64) -> Device {
         media: None,
         backup: Some(phone.to_owned()),
         apps: None,
+        inspect: None,
         chunk_delay_ms,
     }
 }

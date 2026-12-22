@@ -105,6 +105,7 @@ impl Fixture {
             media: Some(root.join("phone")),
             backup: None,
             apps: Some(root.join("apps")),
+            inspect: None,
             chunk_delay_ms,
         });
         let fixture = Self {

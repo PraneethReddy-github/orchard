@@ -2,9 +2,11 @@
 
 mod apps;
 mod backup;
+mod inspect;
 mod media;
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -23,6 +25,7 @@ use orchard_core::device::{
     Battery, BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, SharingApp, Trust,
     mask,
 };
+use orchard_core::inspect::InstalledApp;
 use orchard_core::product;
 use orchard_core::source::{Folder, Source, SourceError};
 use tokio::runtime::Handle;
@@ -246,6 +249,31 @@ impl DeviceBus for UsbBus {
 
     async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError> {
         Ok(Box::new(self.open_documents(udid, app).await?))
+    }
+
+    async fn installed_apps(&self, udid: &str) -> Result<Vec<InstalledApp>, SourceError> {
+        self.all_apps(udid).await
+    }
+
+    async fn developer_mode(&self, udid: &str) -> Result<Option<bool>, SourceError> {
+        self.is_for_developers(udid).await
+    }
+
+    async fn open_crash_reports(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
+        Ok(Box::new(self.open_reports(udid).await?))
+    }
+
+    async fn read_log(
+        &self,
+        udid: &str,
+        time: Duration,
+        sink: &mut (dyn FnMut(String) -> ControlFlow<()> + Send),
+    ) -> Result<(), SourceError> {
+        self.follow_log(udid, time, sink).await
+    }
+
+    async fn screenshot(&self, udid: &str) -> Result<Option<Vec<u8>>, SourceError> {
+        self.picture_of_screen(udid).await
     }
 
     async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError> {

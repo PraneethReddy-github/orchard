@@ -7,6 +7,7 @@ use clap::Parser;
 use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
+use orchard_service::applock::AppLock;
 use orchard_service::backups::Backups;
 use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::exchange::Exchange;
@@ -15,6 +16,7 @@ use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
 use orchard_service::menus::show_in_file_managers;
 use orchard_service::pasteboard::Pasteboard;
@@ -101,7 +103,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     )?;
     let explorer = Explorer::new(
         hub.clone(),
-        bus,
+        bus.clone(),
         store.clone(),
         gallery.clone(),
         Tools::new(paths.opened(), paths.mounts()),
@@ -144,6 +146,8 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         explorer: explorer.clone(),
         exchange,
         retry_wireless: wireless.retry(),
+        lock: AppLock::new(store.clone()),
+        inspector: Inspector::new(hub.clone(), bus.clone()),
         autostart: paths.autostart.clone(),
         units: paths.units.clone(),
         shared: paths.shared.clone(),

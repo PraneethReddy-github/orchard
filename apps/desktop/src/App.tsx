@@ -15,6 +15,7 @@ import { t } from './messages'
 import { useService, useWantedPage } from './service'
 import { useSettings } from './settings'
 import { Activity } from './ui/Activity'
+import { LockedPage, useLock } from './ui/AppLock'
 import { ClipboardPage } from './ui/ClipboardPage'
 import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
@@ -40,6 +41,7 @@ export function App() {
     if (wanted === 'clipboard' || wanted === 'phones' || wanted === 'storage') setPage(wanted)
   })
   const sending = useSending()
+  const lock = useLock(service.state === 'connected')
   const { settings, error, save } = useSettings(service.state === 'connected')
 
   useEffect(() => {
@@ -69,6 +71,15 @@ export function App() {
       </main>
     )
   }
+
+  if (lock.state === 'unknown') {
+    return (
+      <main className="notice" aria-live="polite">
+        <p>{lock.failure ?? t('service.connecting')}</p>
+      </main>
+    )
+  }
+  if (lock.state === 'locked') return <LockedPage onOpen={lock.open} />
 
   const { snapshot } = service
   // Falls back when the chosen device leaves, and returns to it when it comes back.
@@ -172,6 +183,7 @@ export function App() {
             desktop={snapshot.desktop}
             error={error}
             clipboard={snapshot.clipboard}
+            lock={lock}
             onSave={save}
           />
         ) : page === 'photos' ? (

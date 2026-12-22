@@ -1079,6 +1079,53 @@ main .years button {
   flex: none;
 }
 
+.tools {
+  margin: 1.5rem 0;
+}
+
+.tools > * + * {
+  margin-block: 0.75rem 0;
+}
+
+.tools .check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.tools .check input {
+  flex: none;
+  width: 1.125rem;
+}
+
+.tools .actions {
+  flex-wrap: wrap;
+}
+
+.tools pre {
+  max-height: 20rem;
+  overflow: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.75rem;
+}
+
+.tools .made {
+  max-height: 24rem;
+  margin: 0;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+}
+
+.tools .made > li {
+  display: grid;
+  padding: 0.375rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
 dialog.activity {
   display: none;
 }
@@ -1712,6 +1759,22 @@ dialog.inside {
 
 .inside button.plain:hover {
   background: color-mix(in oklch, var(--ink) 7%, transparent);
+}
+
+.lock {
+  display: grid;
+  gap: 0.75rem;
+  width: min(100%, 18rem);
+}
+
+.lock label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.settings .secret-fields {
+  max-width: 26rem;
+  margin-bottom: 0;
 }
 
 .inside .secret-fields {

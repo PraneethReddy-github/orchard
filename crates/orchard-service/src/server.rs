@@ -20,6 +20,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
+use crate::applock::AppLock;
 use crate::backups::Backups;
 use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
@@ -29,6 +30,7 @@ use crate::exporter::Exporter;
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
+use crate::inspector::Inspector;
 use crate::keeper::Keeper;
 use crate::menus::show_in_file_managers;
 use crate::pasteboard::Pasteboard;
@@ -59,6 +61,8 @@ pub struct App {
     /// Makes the connection for phones try again.
     pub retry_wireless: Arc<Notify>,
     /// Where the desktop looks for programs to start with the session.
+    pub inspector: Arc<Inspector>,
+    pub lock: Arc<AppLock>,
     pub autostart: PathBuf,
     pub units: PathBuf,
     pub shared: PathBuf,
@@ -326,6 +330,53 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::ChooseBackupFolder { path } => app.backups.choose(&path).map(|()| Reply::Done),
         Request::StartBackup { udid, confirmed } => {
             app.backups.start(&udid, confirmed).map(|()| Reply::Done)
+        }
+        Request::InstalledApps { udid } => app.inspector.apps(&udid).map(Reply::InstalledApps),
+        Request::DeveloperMode { udid } => app
+            .inspector
+            .developer_mode(&udid)
+            .map(Reply::DeveloperMode),
+        Request::CrashReports { udid } => app.inspector.crashes(&udid).map(Reply::CrashReports),
+        Request::ReadLog {
+            udid,
+            seconds,
+            confirmed,
+        } => app
+            .inspector
+            .read_log(&udid, seconds, confirmed)
+            .map(Reply::Log),
+        Request::AppLock => app.lock.minutes().map(Reply::AppLock),
+        Request::SetAppLock {
+            present,
+            new,
+            minutes,
+        } => {
+            let (present, new) = (present.map(|p| p.0), new.map(|p| p.0));
+            app.lock
+                .set(present.as_deref(), new.as_deref(), minutes)
+                .map(|()| Reply::Done)
+        }
+        Request::Unlock { password } => app.lock.unlock(&password.0).map(|()| Reply::Done),
+        Request::RemoveAppLock => app.lock.remove().map(|()| Reply::Done),
+        Request::ClearPictures => {
+            gallery.clear_pictures();
+            Ok(Reply::Done)
+        }
+        Request::ForgetLog { id } => {
+            app.inspector.forget_log(id);
+            Ok(Reply::Done)
+        }
+        Request::SaveInspected {
+            udid,
+            what,
+            folder,
+            plain,
+        } => {
+            let (path, left_out) = app.inspector.save(&udid, &what, &folder, plain)?;
+            Ok(Reply::Saved {
+                path: path.to_string_lossy().into_owned(),
+                left_out,
+            })
         }
         Request::StopBackup => app.backups.stop_asked().map(|()| Reply::Done),
         Request::CheckBackup { udid, id } => app.backups.check(&udid, &id).map(|()| Reply::Done),

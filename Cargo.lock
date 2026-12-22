@@ -2269,6 +2269,7 @@ checksum = "f5d7799c8497cef60ddfd38f7d92e267b9fa5d0b18e7691d31041453007400ca"
 dependencies = [
  "async_zip",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "futures",
  "libc",
@@ -2283,6 +2284,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "uuid",
  "web-time",
  "x509-cert",
 ]
@@ -2745,6 +2747,16 @@ name = "maybe-owned"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
 
 [[package]]
 name = "memchr"
@@ -3337,6 +3349,7 @@ dependencies = [
  "orchard-core",
  "orchard-gateway",
  "orchard-usb",
+ "pbkdf2",
  "rcgen",
  "reqwest",
  "rusqlite",
@@ -5600,6 +5613,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "md-5",
  "serde_core",
  "wasm-bindgen",
 ]

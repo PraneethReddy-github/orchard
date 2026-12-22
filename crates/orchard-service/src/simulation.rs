@@ -12,6 +12,7 @@ use orchard_core::device::{
     BusEvent, DeviceBus, DeviceError, Facts, Link, Report, SharingApp, Trust,
 };
 use orchard_core::explore::Computer;
+use orchard_core::inspect::InstalledApp;
 use orchard_core::source::{Folder, FolderSource, Meta, Source, SourceError};
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -36,6 +37,9 @@ pub struct Device {
     /// Folder with one folder for each app that shares its documents.
     #[serde(default)]
     pub apps: Option<PathBuf>,
+    /// Folder with `apps.json`, `log.txt`, `screen.png` and a folder `crashes`.
+    #[serde(default)]
+    pub inspect: Option<PathBuf>,
     /// Pause before every 256 KiB, to make copies observable.
     #[serde(default)]
     pub chunk_delay_ms: u64,
@@ -252,6 +256,45 @@ impl DeviceBus for SimulatedBus {
             computer: Computer::default(),
             media: self.media(udid, folder),
         }))
+    }
+
+    async fn installed_apps(&self, udid: &str) -> Result<Vec<InstalledApp>, SourceError> {
+        let folder = self.folder(udid, |device| device.inspect.clone())?;
+        let list = std::fs::read(folder.join("apps.json")).unwrap_or_else(|_| b"[]".to_vec());
+        serde_json::from_slice(&list).map_err(|e| SourceError::Failed(e.to_string()))
+    }
+
+    async fn developer_mode(&self, udid: &str) -> Result<Option<bool>, SourceError> {
+        let folder = self.folder(udid, |device| device.inspect.clone())?;
+        Ok(Some(folder.join("developer").exists()))
+    }
+
+    async fn open_crash_reports(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
+        let folder = self.folder(udid, |device| device.inspect.clone())?;
+        Ok(Box::new(self.media(udid, folder.join("crashes"))))
+    }
+
+    async fn read_log(
+        &self,
+        udid: &str,
+        _time: Duration,
+        sink: &mut (dyn FnMut(String) -> ControlFlow<()> + Send),
+    ) -> Result<(), SourceError> {
+        let folder = self.folder(udid, |device| device.inspect.clone())?;
+        for line in std::fs::read_to_string(folder.join("log.txt"))
+            .unwrap_or_default()
+            .lines()
+        {
+            if sink(format!("{line}\n\0")).is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn screenshot(&self, udid: &str) -> Result<Option<Vec<u8>>, SourceError> {
+        let folder = self.folder(udid, |device| device.inspect.clone())?;
+        Ok(std::fs::read(folder.join("screen.png")).ok())
     }
 
     async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError> {

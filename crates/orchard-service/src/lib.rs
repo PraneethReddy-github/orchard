@@ -1,5 +1,6 @@
 //! The per-user service, plus the client the CLI and desktop app share.
 
+pub mod applock;
 pub mod backups;
 pub mod client;
 pub mod desktop;
@@ -10,6 +11,7 @@ pub mod exporter;
 pub mod gallery;
 pub mod hub;
 pub mod importer;
+pub mod inspector;
 pub mod keeper;
 pub mod menus;
 mod pack;

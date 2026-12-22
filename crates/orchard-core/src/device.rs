@@ -1,13 +1,16 @@
 //! Devices as Orchard understands them, independent of how they are reached.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::backup::BackupError;
+use crate::inspect::InstalledApp;
 use crate::source::{Folder, Source, SourceError};
 
 /// A reading that may legitimately be absent. Never collapse this to zero.
@@ -122,6 +125,20 @@ pub trait DeviceBus: Send + Sync {
     async fn apps(&self, udid: &str) -> Result<Vec<SharingApp>, SourceError>;
     /// Opens the documents of one of them. Blocks like `open_media`.
     async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError>;
+    async fn installed_apps(&self, udid: &str) -> Result<Vec<InstalledApp>, SourceError>;
+    /// Whether the device lets itself be used for development. `None` if it knows no such mode.
+    async fn developer_mode(&self, udid: &str) -> Result<Option<bool>, SourceError>;
+    /// Opens the folder with crash reports for reading. Blocks like `open_media`.
+    async fn open_crash_reports(&self, udid: &str) -> Result<Box<dyn Source>, SourceError>;
+    /// Hands on what the device writes into its log for some time, or until the sink stops it.
+    async fn read_log(
+        &self,
+        udid: &str,
+        time: Duration,
+        sink: &mut (dyn FnMut(String) -> ControlFlow<()> + Send),
+    ) -> Result<(), SourceError>;
+    /// What is on the screen. `None` if the device does not offer that.
+    async fn screenshot(&self, udid: &str) -> Result<Option<Vec<u8>>, SourceError>;
     /// Whether the device encrypts its backups. It keeps the password itself.
     async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError>;
     /// Turns the encryption of all backups of the device on or off with a password. `scratch`

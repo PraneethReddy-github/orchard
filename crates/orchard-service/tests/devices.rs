@@ -1,12 +1,15 @@
 //! Drives the real service socket with simulated devices.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
+use orchard_core::inspect::Inspected;
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
+use orchard_service::applock::AppLock;
 use orchard_service::backups::Backups;
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
@@ -15,6 +18,7 @@ use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::rules::Rules;
@@ -123,6 +127,8 @@ impl Fixture {
             explorer,
             exchange,
             retry_wireless: Arc::default(),
+            lock: AppLock::new(store.clone()),
+            inspector: Inspector::new(hub.clone(), bus.clone()),
             autostart: dir.path().join("autostart"),
             units: dir.path().join("units"),
             shared: dir.path().join("share"),
@@ -189,6 +195,7 @@ fn device(udid: &str, name: &str, trust: Trust) -> Device {
         delay_ms: 0,
         media: None,
         backup: None,
+        inspect: None,
         chunk_delay_ms: 0,
         apps: None,
     }
@@ -627,4 +634,117 @@ async fn only_one_instance_can_hold_the_lock() {
     assert!(InstanceLock::acquire(&path).unwrap().is_none());
     drop(held);
     assert!(InstanceLock::acquire(&path).unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_needs_consent_and_saved_files_do_not_tell_whose_they_are() {
+    let f = Fixture::start().await;
+    let folder = f.dir.path().join("inspect");
+    std::fs::create_dir_all(folder.join("crashes/Retired")).unwrap();
+    let written = "Dec 23 Mara-Phone sync for mara@example.org\nphone-a at 10.0.0.4\n";
+    std::fs::write(folder.join("log.txt"), written).unwrap();
+    std::fs::write(
+        folder.join("crashes/a.ips"),
+        "crash on Mara Phone, serial-phone-a",
+    )
+    .unwrap();
+    std::fs::write(folder.join("crashes/Retired/b.bin"), [0xff, 0xfe]).unwrap();
+    let out = f.dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut phone = device("phone-a", "Mara Phone", Trust::Trusted);
+    phone.inspect = Some(folder);
+    f.bus.attach(phone);
+    until(&mut f.updates().await, |s| {
+        trust_of(s, "phone-a") == Some(Trust::Trusted)
+    })
+    .await;
+    let mut client = f.client().await;
+    let udid = || "phone-a".to_owned();
+    let read = |confirmed| Request::ReadLog {
+        udid: udid(),
+        seconds: 1,
+        confirmed,
+    };
+    let save = |what, plain| Request::SaveInspected {
+        udid: udid(),
+        what,
+        folder: out.to_str().unwrap().into(),
+        plain,
+    };
+    let refused = |answer: Result<Reply, ClientError>| match answer {
+        Err(ClientError::Refused(failure)) => failure.code,
+        other => panic!("not refused: {other:?}"),
+    };
+    let path_of = |answer: Result<Reply, ClientError>| match answer.unwrap() {
+        Reply::Saved { path, .. } => path,
+        other => panic!("wrong reply: {other:?}"),
+    };
+    assert_eq!(
+        refused(client.call(read(false)).await),
+        ErrorCode::NeedsConfirmation
+    );
+    assert_eq!(
+        refused(client.call(save(Inspected::Log { id: 1 }, false)).await),
+        ErrorCode::BadRequest
+    );
+    let Reply::Log(page) = client.call(read(true)).await.unwrap() else {
+        panic!("wrong reply")
+    };
+    let log = Inspected::Log { id: page.id };
+    assert_eq!((page.total, page.lines.len()), (2, 2));
+    let clean = path_of(client.call(save(log.clone(), false)).await);
+    assert_eq!(
+        std::fs::read_to_string(clean).unwrap(),
+        "Dec 23 <device> sync for <email>\n<identifier> at <ip address>\n"
+    );
+    let plain = path_of(client.call(save(log.clone(), true)).await);
+    assert_eq!(std::fs::read_to_string(plain).unwrap(), written);
+    client
+        .call(Request::ForgetLog { id: page.id })
+        .await
+        .unwrap();
+    assert_eq!(
+        refused(client.call(save(log.clone(), false)).await),
+        ErrorCode::BadRequest
+    );
+
+    let Reply::CrashReports(reports) = client
+        .call(Request::CrashReports { udid: udid() })
+        .await
+        .unwrap()
+    else {
+        panic!("wrong reply")
+    };
+    assert_eq!(reports.len(), 2);
+    let crashes = |path: &str| Inspected::Crashes {
+        paths: vec![path.into()],
+    };
+    let folder = path_of(client.call(save(crashes("a.ips"), false)).await);
+    let text = std::fs::read_to_string(Path::new(&folder).join("a.ips")).unwrap();
+    assert_eq!(text, "crash on <device>, <serial number>");
+    let both = Inspected::Crashes {
+        paths: vec!["a.ips".into(), "Retired/b.bin".into()],
+    };
+    let Reply::Saved { left_out, .. } = client.call(save(both, false)).await.unwrap() else {
+        panic!("wrong reply")
+    };
+    assert_eq!(left_out.len(), 1);
+    assert_eq!(left_out[0].path, "Retired/b.bin");
+    // What cannot be cleaned is not passed off as clean, and nothing outside is reached.
+    assert_eq!(
+        refused(client.call(save(crashes("Retired/b.bin"), false)).await),
+        ErrorCode::BadRequest
+    );
+    assert_eq!(
+        refused(client.call(save(crashes("../log.txt"), true)).await),
+        ErrorCode::BadRequest
+    );
+    path_of(client.call(save(crashes("Retired/b.bin"), true)).await);
+
+    let summary = path_of(client.call(save(Inspected::Summary, false)).await);
+    let summary = std::fs::read_to_string(summary).unwrap();
+    assert!(!summary.contains("Mara") && !summary.contains("serial-phone-a"));
+    assert!(summary.contains("iPhone17,1") && !summary.contains("\"phone-a\""));
+    let no_picture = client.call(save(Inspected::Screenshot, false)).await;
+    assert_eq!(refused(no_picture), ErrorCode::BadRequest);
 }

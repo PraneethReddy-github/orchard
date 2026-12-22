@@ -15,6 +15,7 @@ use orchard_core::protocol::{
 };
 use orchard_core::rules::{Action, Rule, Run, RunState, Trigger};
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
+use orchard_service::applock::AppLock;
 use orchard_service::backups::Backups;
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
@@ -23,6 +24,7 @@ use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
+use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::rules::Rules;
@@ -115,6 +117,8 @@ impl Service {
             explorer,
             exchange,
             retry_wireless: Arc::default(),
+            lock: AppLock::new(store.clone()),
+            inspector: Inspector::new(hub.clone(), bus.clone()),
             autostart: dir.join("autostart"),
             units: dir.join("units"),
             shared: dir.join("share"),
@@ -224,6 +228,7 @@ impl Files {
             delay_ms: 0,
             media: Some(self.phone()),
             apps: None,
+            inspect: None,
             chunk_delay_ms,
         }
     }

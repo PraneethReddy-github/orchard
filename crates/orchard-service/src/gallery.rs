@@ -171,6 +171,10 @@ impl Gallery {
         }
     }
 
+    pub fn clear_pictures(&self) {
+        clean(&self.pictures, 0, 0);
+    }
+
     fn with_view<T>(
         &self,
         filter: &Filter,

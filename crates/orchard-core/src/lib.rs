@@ -11,6 +11,7 @@ pub mod device;
 mod exif;
 pub mod explore;
 pub mod extract;
+pub mod inspect;
 pub mod media;
 pub mod organize;
 pub mod output;

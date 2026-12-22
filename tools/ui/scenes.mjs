@@ -485,6 +485,91 @@ const scenes = {
     await app.sees("1 item");
   },
 
+  async lock({ start }) {
+    const app = await start({ devices: [phone], size: small });
+    await app.sees("71.4 GB free");
+    await app.click("Settings");
+    await app.sees("Lock this window");
+    await app.run(
+      `[...document.querySelectorAll('legend')].find((l) => l.innerText === 'Lock this window').scrollIntoView()`,
+    );
+    const fields = `[...document.querySelectorAll('.secret-fields input[type=password]')]`;
+    for (const index of [0, 1]) {
+      await app.run(`${fields}[${index}].focus()`);
+      await app.press(..."pear");
+    }
+    await app.shoot("lock-settings-1366-light");
+    await app.click("Turn on");
+    await app.click("Lock now");
+    await app.sees("Orchard is locked");
+    assert.equal(
+      await app.run(`document.body.innerText.includes('Mara')`),
+      false,
+    );
+    await app.shoot("lock-1366-light");
+    await app.press(..."pear");
+    await app.press(ENTER);
+    await app.sees("Lock this window");
+    const off = await app.cli("lock", "off");
+    assert.equal(off.code, 0, off.out);
+  },
+
+  async tools({ start }) {
+    const files = {
+      "inspect/log.txt":
+        "Dec 22 22:30:01 backboardd[66]: display on\nDec 22 22:30:02 sharingd[71]: found Mara’s iPhone at 192.168.1.7\n",
+      "inspect/apps.json": JSON.stringify([
+        {
+          id: "org.example.notes",
+          name: "Field Notes",
+          version: "4.2",
+          is_system: false,
+          shares_documents: true,
+        },
+        {
+          id: "com.example.system",
+          name: "System",
+          version: null,
+          is_system: true,
+          shares_documents: false,
+        },
+      ]),
+      "inspect/crashes/Field Notes-2026-12-20-101500.ips":
+        '{"app_name":"Field Notes"}',
+      "inspect/screen.png": Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+      "out/.keep": "",
+    };
+    const app = await start({
+      devices: [{ ...phone, inspect: "inspect" }],
+      size: small,
+      files,
+    });
+    await app.sees("71.4 GB free");
+    await app.openDevice();
+    await app.run(`document.querySelector('.tools summary').click()`);
+    await app.sees("Developer mode is off.");
+    await app.click("Installed apps");
+    await app.sees("Field Notes");
+    await app.click("Crash reports");
+    await app.sees("Save 1 report…");
+    await app.click("Read the log…");
+    await app.click("Read it");
+    await app.sees("2 lines");
+    await app.run(`document.querySelector('.tools').scrollIntoView()`);
+    await app.shoot("tools-1366-light");
+    const out = join(app.home, "out");
+    const log = await app.cli("inspect", "log", "--yes", "--to", out);
+    assert.equal(log.code, 0, log.out);
+    const text = await readFile(log.out.trim(), "utf8");
+    assert.match(text, /found <device> at <ip address>/);
+    assert.notEqual((await app.cli("inspect", "log")).code, 0);
+    const picture = await app.cli("inspect", "screenshot", "--to", out);
+    assert.equal(picture.code, 0, picture.out);
+  },
+
   async rules({ start }) {
     const files = { "photos/.keep": "", ...camera() };
     const app = await start({
