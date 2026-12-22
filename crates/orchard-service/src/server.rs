@@ -29,6 +29,7 @@ use crate::hub::Hub;
 use crate::importer::Importer;
 use crate::keeper::Keeper;
 use crate::pasteboard::Pasteboard;
+use crate::space::Drives;
 
 const MAX_CLIENTS: usize = 32;
 const MAX_RUNNING: usize = 8;
@@ -40,6 +41,7 @@ const IDLE: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub struct App {
     pub hub: Arc<Hub>,
+    pub drives: Arc<Drives>,
     pub importer: Arc<Importer>,
     pub gallery: Arc<Gallery>,
     pub pasteboard: Arc<Pasteboard>,
@@ -310,6 +312,7 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         } => gallery
             .assets(&filter, offset, limit)
             .map(|(revision, assets)| Reply::Assets { revision, assets }),
+        Request::Usage => app.drives.report().map(Reply::Usage),
         Request::Pieces { udid, key } => gallery.pieces(&udid, &key).map(Reply::Pieces),
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {

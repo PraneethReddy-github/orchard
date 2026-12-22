@@ -16,7 +16,7 @@ import { PhotoGrid, placeOf } from './PhotoGrid'
 import { Viewer } from './Viewer'
 
 const kinds: Kind[] = ['photo', 'live', 'raw', 'video', 'other']
-const places: Place[] = ['unsaved', 'saved', 'only_saved']
+const places: Place[] = ['on_device', 'unsaved', 'saved', 'only_saved']
 const orders: Order[] = ['newest', 'oldest', 'largest', 'name']
 const sizes = [0, 120, 180, 280] as const
 /** One request names every selected item, so there is an end to it. */

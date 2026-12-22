@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{Datelike, Local, TimeZone};
-use rusqlite::params;
+use rusqlite::{Params, params};
 use serde::{Deserialize, Serialize};
 
 use crate::media::{EDITS, Format, Part, asset_key, extension, format, group, is_edit, is_raw};
@@ -55,6 +55,8 @@ impl Asset {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
+    /// On the device when it was last read.
+    OnDevice,
     /// On the device, and not completely saved yet.
     Unsaved,
     /// On the device, and completely saved.
@@ -294,7 +296,8 @@ struct File {
 impl Files {
     pub fn read(store: &Store) -> Result<Self, StoreError> {
         // A file that left the device is represented by its latest saved version.
-        let mut query = store.db.prepare(
+        Self::query(
+            store,
             "SELECT f.device, f.path, f.size, f.modified_ns, 1, EXISTS (
                SELECT 1 FROM archived_file a
                WHERE a.device = f.device AND a.source_path = f.path
@@ -306,8 +309,13 @@ impl Files {
              WHERE NOT EXISTS (
                  SELECT 1 FROM source_file f WHERE f.device = a.device AND f.path = a.source_path)
              GROUP BY a.device, a.source_path",
-        )?;
-        let files = query.query_map(params![], |row| {
+            params![],
+        )
+    }
+
+    fn query(store: &Store, sql: &str, values: impl Params) -> Result<Self, StoreError> {
+        let mut query = store.db.prepare(sql)?;
+        let files = query.query_map(values, |row| {
             Ok(File {
                 device: row.get(0)?,
                 path: row.get(1)?,
@@ -321,7 +329,36 @@ impl Files {
     }
 }
 
+impl Files {
+    /// Exactly what the last scan found on one device.
+    pub(crate) fn on_device(store: &Store, udid: &str) -> Result<Self, StoreError> {
+        Self::query(
+            store,
+            "SELECT f.device, f.path, f.size, f.modified_ns, 1, EXISTS (
+               SELECT 1 FROM archived_file a
+               WHERE a.device = f.device AND a.source_path = f.path
+                 AND a.size = f.size AND a.modified_ns = f.modified_ns)
+             FROM source_file f WHERE f.device = ?1",
+            params![udid],
+        )
+    }
+
+    /// Every version of every file in one archive.
+    pub(crate) fn in_archive(store: &Store, archive: &str) -> Result<Self, StoreError> {
+        Self::query(
+            store,
+            "SELECT device, source_path, size, modified_ns, 0, 1
+             FROM archived_file WHERE archive = ?1",
+            params![archive],
+        )
+    }
+}
+
 impl Catalog {
+    pub(crate) fn into_assets(self) -> Vec<Asset> {
+        self.assets
+    }
+
     pub fn new(files: Files) -> Self {
         let mut drafts: HashMap<(String, String), Draft> = HashMap::new();
         for file in files.0 {
@@ -349,6 +386,7 @@ impl Catalog {
                 && filter.kind.is_none_or(|k| k == a.kind)
                 && filter.format.as_ref().is_none_or(|f| *f == a.format)
                 && filter.place.is_none_or(|place| match place {
+                    Place::OnDevice => a.on_device,
                     Place::Unsaved => a.on_device && !a.is_saved(),
                     Place::Saved => a.on_device && a.is_saved(),
                     Place::OnlySaved => !a.on_device,
@@ -621,6 +659,7 @@ mod tests {
         assert_eq!(with(&|f| f.place = Some(Place::OnlySaved)), ["phone 0009"]);
         assert_eq!(with(&|f| f.place = Some(Place::Saved)), ["phone 0002"]);
         assert_eq!(with(&|f| f.place = Some(Place::Unsaved)).len(), 4);
+        assert_eq!(with(&|f| f.place = Some(Place::OnDevice)).len(), 5);
         assert_eq!(with(&|f| f.text = " img_0004 ".into()), ["phone 0004"]);
         assert_eq!(with(&|f| f.format = Some("HEIC".into())).len(), 2);
         let some_days = with(&|f| {

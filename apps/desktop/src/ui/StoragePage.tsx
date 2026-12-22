@@ -9,6 +9,7 @@ import type { ArchiveRecord } from '../bindings/ArchiveRecord'
 import type { CheckResult } from '../bindings/CheckResult'
 import type { Displaced } from '../bindings/Displaced'
 import type { Failure } from '../bindings/Failure'
+import type { Filter } from '../bindings/Filter'
 import type { FolderState } from '../bindings/FolderState'
 import type { PlanSummary } from '../bindings/PlanSummary'
 import type { ReplicaRecord } from '../bindings/ReplicaRecord'
@@ -20,12 +21,14 @@ import type { UpkeepItem } from '../bindings/UpkeepItem'
 import { bytes, count, moment } from '../format'
 import { t } from '../messages'
 import { call, chooseFolder, failureText } from '../service'
+import { Usage } from './Usage'
 
 const PAGE = 200
 const idle: FolderState = { task: null, checked: null, synced: null, plan: null, problem: null }
 
 /** Every archive beside its second copy, with what is known about both. */
-export function StoragePage({ snapshot }: { snapshot: Snapshot }) {
+export function StoragePage(props: { snapshot: Snapshot; onBrowse: (filter: Filter) => void }) {
+  const { snapshot, onBrowse } = props
   const { imports, upkeep } = snapshot
   const [error, setError] = useState<string>()
 
@@ -53,6 +56,8 @@ export function StoragePage({ snapshot }: { snapshot: Snapshot }) {
         <button className="primary" onClick={() => void addArchive()}>
           {t('import.folder')}
         </button>
+        {/* A phone can be looked at before anything is saved. */}
+        <Usage revision={imports.catalog} drives={snapshot.drives} onBrowse={onBrowse} />
       </div>
     )
   }
@@ -68,6 +73,7 @@ export function StoragePage({ snapshot }: { snapshot: Snapshot }) {
           states={upkeep.folders}
         />
       ))}
+      <Usage revision={imports.catalog} drives={snapshot.drives} onBrowse={onBrowse} />
     </div>
   )
 }

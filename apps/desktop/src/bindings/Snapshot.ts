@@ -3,6 +3,7 @@ import type { Bus } from "./Bus";
 import type { ClipboardState } from "./ClipboardState";
 import type { ConnectedDevice } from "./ConnectedDevice";
 import type { DesktopState } from "./DesktopState";
+import type { DriveSpace } from "./DriveSpace";
 import type { ExportState } from "./ExportState";
 import type { Imports } from "./Imports";
 import type { RememberedDevice } from "./RememberedDevice";
@@ -16,4 +17,8 @@ export type Snapshot = { revision: number,
 /**
  * True when the service was started with simulated devices.
  */
-simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Array<RememberedDevice>, imports: Imports, clipboard: ClipboardState, desktop: DesktopState, upkeep: Upkeep, wireless: Wireless, export: ExportState, };
+simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Array<RememberedDevice>, imports: Imports, clipboard: ClipboardState, desktop: DesktopState, upkeep: Upkeep, wireless: Wireless, export: ExportState, 
+/**
+ * Drives of archives that are connected.
+ */
+drives: Array<DriveSpace>, };

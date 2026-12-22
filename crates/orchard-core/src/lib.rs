@@ -19,4 +19,5 @@ pub mod replica;
 pub mod scan;
 pub mod source;
 pub mod store;
+pub mod usage;
 pub mod verify;

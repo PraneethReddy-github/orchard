@@ -444,6 +444,7 @@ const scenes = {
     await app.run(`document.querySelectorAll('.pair > section')[1]
       .querySelectorAll('button').forEach((b) => b.innerText === 'Check every file' && b.click())`);
     await app.sees("1 file is missing or damaged.");
+    await app.sees("Show files");
     await app.run(
       `[...document.querySelectorAll('summary')].find((s) => s.innerText === 'Show files').click()`,
     );
@@ -462,6 +463,15 @@ const scenes = {
     await app.click("Storage");
     await app.sees("1 moved aside.");
     await app.shoot("storage-updated-1366-dark");
+
+    const usage = await app.cli("usage");
+    assert.match(usage.out, /3 photos and videos, /);
+    assert.doesNotMatch(usage.out, /not connected/);
+    await app.sees("71.4 GB free of 256 GB.");
+    await app.run(`document.querySelector('.usage').scrollIntoView()`);
+    await app.shoot("storage-usage-1366-dark");
+    await app.click("Video");
+    await app.sees("1 item");
   },
 
   async phones({ start }) {

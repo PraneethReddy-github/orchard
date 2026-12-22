@@ -13,6 +13,7 @@ use crate::replica::{Displaced, Ended, Totals};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
 };
+use crate::usage::{LastScan, Space, Usage};
 
 pub const PROTOCOL: u32 = 1;
 /// Longest accepted line. Bulk data never travels over this socket.
@@ -239,6 +240,8 @@ pub enum Request {
         plan: u32,
     },
     StopExport,
+    /// What uses the space on every device and in every archive.
+    Usage,
     /// Forgets the last plan or result. Files stay.
     DismissExport,
     /// The files of the last plan or result, failures first. Paged like `UpkeepItems`.
@@ -398,6 +401,7 @@ pub enum Reply {
         files: Vec<Displaced>,
         more: bool,
     },
+    Usage(UsageReport),
     ExportItems {
         items: Vec<ExportItem>,
         more: bool,
@@ -507,6 +511,37 @@ pub struct Snapshot {
     pub upkeep: Upkeep,
     pub wireless: Wireless,
     pub export: ExportState,
+    /// Drives of archives that are connected.
+    pub drives: Vec<DriveSpace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct DriveSpace {
+    pub archive: String,
+    pub path: String,
+    pub space: Space,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct UsageReport {
+    pub devices: Vec<PlaceUsage>,
+    pub archives: Vec<PlaceUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PlaceUsage {
+    /// Of the device or the archive.
+    pub id: String,
+    /// The name of the device or the folder of the archive.
+    pub name: String,
+    pub usage: Usage,
+    /// Absent for archives and for devices whose files were never read.
+    pub scan: Option<LastScan>,
+    /// The first day and the latest ones, at most one for each day.
+    pub history: Vec<Space>,
 }
 
 /// The service for phones on the network.

@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_catalog.sql"),
     include_str!("../migrations/0004_upkeep.sql"),
     include_str!("../migrations/0005_wireless.sql"),
+    include_str!("../migrations/0006_space.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -343,6 +344,7 @@ impl Store {
         for table in ["scan", "source_file", "job"] {
             tx.execute(&format!("DELETE FROM {table} WHERE device = ?1"), [udid])?;
         }
+        tx.execute("DELETE FROM space WHERE place = ?1", [udid])?;
         tx.execute("DELETE FROM device WHERE udid = ?1", [udid])?;
         tx.commit()?;
         self.changed();

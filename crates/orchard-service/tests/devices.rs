@@ -17,6 +17,7 @@ use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
+use orchard_service::space::Drives;
 use std::os::unix::fs::MetadataExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -71,9 +72,12 @@ impl Fixture {
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
         let exporter = Exporter::new(hub.clone(), store.clone());
+        let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.path().join("received");
-        let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
+        let exchange =
+            Exchange::new(hub.clone(), store.clone(), pasteboard.clone(), received).unwrap();
         let app = App {
+            drives,
             hub: hub.clone(),
             importer,
             gallery,

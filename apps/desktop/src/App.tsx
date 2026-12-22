@@ -9,6 +9,7 @@ import {
 } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import type { ConnectedDevice } from './bindings/ConnectedDevice'
+import type { Filter } from './bindings/Filter'
 import { t } from './messages'
 import { useService, useWantedPage } from './service'
 import { useSettings } from './settings'
@@ -41,6 +42,11 @@ export function App() {
     root.dataset['theme'] = settings.theme
     root.style.setProperty('--hue', String(settings.accent_hue))
   }, [settings])
+
+  function browse(filter: Filter) {
+    setPhotos((before) => ({ ...firstPhotos, size: before.size, filter }))
+    setPage('photos')
+  }
 
   if (service.state !== 'connected') {
     return (
@@ -162,7 +168,7 @@ export function App() {
         ) : page === 'clipboard' ? (
           <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
         ) : page === 'storage' ? (
-          <StoragePage snapshot={snapshot} />
+          <StoragePage snapshot={snapshot} onBrowse={browse} />
         ) : page === 'phones' ? (
           <WirelessPage
             wireless={snapshot.wireless}
@@ -177,9 +183,7 @@ export function App() {
             device={device}
             snapshot={snapshot}
             onBrowse={() => {
-              const filter = { ...firstPhotos.filter, device: device.udid }
-              setPhotos((before) => ({ ...firstPhotos, size: before.size, filter }))
-              setPage('photos')
+              browse({ ...firstPhotos.filter, device: device.udid })
             }}
           />
         ) : (

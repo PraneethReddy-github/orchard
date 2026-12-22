@@ -51,6 +51,7 @@ const snapshot: Snapshot = {
     revision: 0,
   },
   desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
+  drives: [],
   export: { folder: '', task: null, plan: null, result: null, problem: null },
   upkeep: { replicas: [], folders: {} },
   wireless: {

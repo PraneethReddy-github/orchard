@@ -13,8 +13,9 @@ use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{
-    Bus, Check, ConnectedDevice, ExportFrom, ExportItem, ExportState, ExportWhat, Exported,
-    Finding, Phone, Reply, Request, Snapshot, Started, Wireless, WirelessState,
+    Bus, Check, ConnectedDevice, DriveSpace, ExportFrom, ExportItem, ExportState, ExportWhat,
+    Exported, Finding, Phone, Reply, Request, Snapshot, Started, UsageReport, Wireless,
+    WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
@@ -112,6 +113,8 @@ enum Command {
     Copy { entry: i64 },
     /// Stop looking at the clipboard: `on`, `off` or a number of minutes.
     Private { state: PrivateFor },
+    /// Show what uses the space on every device and in every archive.
+    Usage,
     /// Make copies of saved photos and videos in another folder. Originals stay as they are.
     Export {
         folder: PathBuf,
@@ -406,6 +409,19 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                     .all(|i| !matches!(i.outcome, Exported::Failed | Exported::NotReached));
             if !is_whole {
                 return Ok(ExitCode::from(2));
+            }
+        }
+        Command::Usage => {
+            let Reply::Usage(report) = client.call(Request::Usage).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&report)?;
+            } else {
+                print!(
+                    "{}",
+                    usage_text(&report, &snapshot(&mut client).await?.drives)
+                );
             }
         }
         Command::Phones => {
@@ -891,6 +907,56 @@ fn show_report(report: &replica::Report, json: bool) -> anyhow::Result<ExitCode>
 }
 
 /// Names come from a device, and must not steer a terminal.
+/// In local time.
+fn date(at: i64) -> String {
+    let time = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
+    let local = time.with_timezone(&chrono::Local);
+    local.format("%Y-%m-%d").to_string()
+}
+
+fn usage_text(report: &UsageReport, drives: &[DriveSpace]) -> String {
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    let mut text = String::new();
+    for place in report.devices.iter().chain(&report.archives) {
+        let usage = &place.usage;
+        text += &format!("{}\n", printable(&place.name));
+        if let Some(space) = place.history.last() {
+            let (free, total) = (gb(space.free), gb(space.total));
+            let day = date(space.at);
+            text += &format!("  {free} free of {total}, measured {day}\n");
+            if space.is_low() {
+                text += "  Almost full.\n";
+            }
+        }
+        let is_archive = report.archives.iter().any(|a| a.id == place.id);
+        if is_archive && drives.iter().all(|d| d.archive != place.id) {
+            text += "  Its drive was not connected when last looked at.\n";
+        }
+        match place.scan {
+            Some(scan) => {
+                text += &format!("  Files as of {}\n", date(scan.at));
+                if !scan.complete {
+                    text += "  Some files could not be read, so this is not everything.\n";
+                }
+            }
+            None if is_archive => {}
+            None => {
+                text += "  Its files were not read yet.\n";
+                continue;
+            }
+        }
+        for (what, share) in [
+            ("photos and videos", usage.all),
+            ("videos older than a year", usage.old_videos),
+            ("PNG pictures, mostly screenshots", usage.screenshots),
+            ("repeated files with the same contents", usage.repeated),
+        ] {
+            text += &format!("  {} {what}, {}\n", share.items, gb(share.bytes));
+        }
+    }
+    text
+}
+
 async fn settled_export(client: &mut Client) -> anyhow::Result<ExportState> {
     loop {
         let state = snapshot(client).await?.export;

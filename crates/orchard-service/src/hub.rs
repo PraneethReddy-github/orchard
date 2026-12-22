@@ -4,13 +4,16 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust, mask};
+use orchard_core::device::{
+    BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, Trust, mask,
+};
 use orchard_core::product;
 use orchard_core::protocol::{
-    Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, ExportState, Failure, Health,
-    Imports, Snapshot, Upkeep, Wireless,
+    Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode, ExportState,
+    Failure, Health, Imports, Snapshot, Upkeep, Wireless,
 };
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
+use orchard_core::usage::Space;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -72,6 +75,7 @@ struct State {
     upkeep: Upkeep,
     wireless: Wireless,
     export: ExportState,
+    drives: Vec<DriveSpace>,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -111,6 +115,7 @@ impl Hub {
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
             export: ExportState::default(),
+            drives: Vec::new(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -127,6 +132,7 @@ impl Hub {
                 upkeep: Upkeep::default(),
                 wireless: Wireless::default(),
                 export: ExportState::default(),
+                drives: Vec::new(),
                 remembered,
                 next_generation: 0,
             }),
@@ -155,6 +161,12 @@ impl Hub {
     pub fn set_wireless(&self, wireless: Wireless) {
         let mut state = self.lock();
         state.wireless = wireless;
+        self.publish(&state);
+    }
+
+    pub fn set_drives(&self, drives: Vec<DriveSpace>) {
+        let mut state = self.lock();
+        state.drives = drives;
         self.publish(&state);
     }
 
@@ -487,9 +499,15 @@ impl Hub {
         let facts = report.facts.clone();
         session.report = report;
         if let Some(facts) = facts {
-            if let Err(error) = lock(&self.store).remember(udid, &facts, now()) {
+            let store = lock(&self.store);
+            let mut kept = store.remember(udid, &facts, now());
+            if let Some(space) = space_of(&facts) {
+                kept = kept.and_then(|()| store.record_space(udid, &space));
+            }
+            if let Err(error) = kept {
                 tracing::error!(%error, "could not remember a device");
             }
+            drop(store);
             self.reload(&mut state);
         }
         self.publish(&state);
@@ -526,6 +544,7 @@ impl Hub {
                 upkeep: state.upkeep.clone(),
                 wireless: state.wireless.clone(),
                 export: state.export.clone(),
+                drives: state.drives.clone(),
             };
             if *current == next {
                 return false;
@@ -539,6 +558,19 @@ impl Hub {
     fn lock(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
+}
+
+/// Absent when the device did not tell.
+pub(crate) fn space_of(facts: &Facts) -> Option<Space> {
+    let (Reading::Known(total), Reading::Known(free)) = (&facts.capacity_bytes, &facts.free_bytes)
+    else {
+        return None;
+    };
+    Some(Space {
+        at: now(),
+        total: *total,
+        free: *free,
+    })
 }
 
 /// A panic elsewhere never leaves these values half changed, so they stay usable.

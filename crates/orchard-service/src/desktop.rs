@@ -16,10 +16,11 @@ use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use orchard_core::product;
 use orchard_core::protocol::{ExchangeState, Snapshot};
 use orchard_core::store::{JobState, JobSummary, Settings, WaitFor};
+use orchard_core::usage::Space;
 use tokio::sync::{mpsc, watch};
 use zbus::Variant;
 
-use crate::hub::Hub;
+use crate::hub::{Hub, space_of};
 use crate::pasteboard::Pasteboard;
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -339,6 +340,8 @@ enum Subject {
     /// A phone that asks for access.
     Request(u32),
     Exchange(String),
+    /// A device or the drive of an archive.
+    Space(String),
 }
 
 /// What a job in this state is worth telling.
@@ -429,6 +432,39 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
         };
         found.push((Subject::Exchange(exchange.id.clone()), notice));
     }
+    let low = |id: &str, title, space: Space, name: String| {
+        let free = space.free as f64 / 1e9;
+        let notice = Notice {
+            title,
+            body: format!("{name} has {free:.1} GB left."),
+            important: true,
+            waits: true,
+            page: Page::Last,
+        };
+        space
+            .is_low()
+            .then(|| (Subject::Space(id.to_owned()), notice))
+    };
+    found.extend(now.connected.iter().filter_map(|device| {
+        let facts = device.facts.as_ref()?;
+        let name = plain(&facts.name);
+        low(
+            &device.udid,
+            "A device is almost full",
+            space_of(facts)?,
+            name,
+        )
+    }));
+    found.extend(now.drives.iter().filter_map(|drive| {
+        let name = drive.path.rsplit('/').next().unwrap_or(&drive.path);
+        let name = format!("The drive with “{}”", plain(name));
+        low(
+            &drive.archive,
+            "The drive of an archive is almost full",
+            drive.space,
+            name,
+        )
+    }));
     found
 }
 
@@ -446,7 +482,7 @@ fn news(before: &Snapshot, after: &Snapshot) -> Vec<(Subject, Notice)> {
         Subject::Exchange(id) => {
             notice.waits || before.wireless.exchanges.iter().any(|e| e.id == *id)
         }
-        Subject::Request(_) => true,
+        Subject::Request(_) | Subject::Space(_) => true,
     };
     let is_told = |subject: &Subject, notice: &Notice| {
         old.iter()
@@ -924,8 +960,8 @@ fn quoted(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use orchard_core::protocol::{
-        Bus, ClipboardState, DesktopState, Exchanged, ExportState, Imports, PhoneRequest, Upkeep,
-        Wireless,
+        Bus, ClipboardState, DesktopState, DriveSpace, Exchanged, ExportState, Imports,
+        PhoneRequest, Upkeep, Wireless,
     };
 
     use super::*;
@@ -943,6 +979,7 @@ mod tests {
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
             export: ExportState::default(),
+            drives: Vec::new(),
         }
     }
 
@@ -1024,6 +1061,28 @@ mod tests {
         let done = notice_for(&job(1, JobState::Done, None)).unwrap();
         told.note(Subject::Job(1), &done, start);
         assert_eq!(told.too_early(&Subject::Job(1), &done, soon), None);
+    }
+
+    #[test]
+    fn a_full_drive_is_told_once_and_taken_back() {
+        let with = |free| {
+            let mut snapshot = empty();
+            snapshot.drives = vec![DriveSpace {
+                archive: "a".into(),
+                path: "/media/disk/Pictures".into(),
+                space: Space {
+                    at: 0,
+                    total: 100_000_000_000,
+                    free,
+                },
+            }];
+            snapshot
+        };
+        let (roomy, full) = (with(50_000_000_000), with(3_000_000_000));
+        let told = news(&roomy, &full);
+        assert_eq!(told[0].1.body, "The drive with “Pictures” has 3.0 GB left.");
+        assert!(news(&full, &with(2_000_000_000)).is_empty());
+        assert!(matters(&roomy).is_empty());
     }
 
     #[test]

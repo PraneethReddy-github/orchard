@@ -16,6 +16,7 @@ use orchard_service::importer::Importer;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
+use orchard_service::space::Drives;
 use orchard_service::wireless::Wireless;
 use orchard_usb::UsbBus;
 use tokio::signal::unix::{SignalKind, signal};
@@ -78,6 +79,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let keeper = Keeper::new(hub.clone(), store.clone())?;
     let exporter = Exporter::new(hub.clone(), store.clone());
+    let drives = Drives::new(hub.clone(), store.clone());
     let exchange = Exchange::new(
         hub.clone(),
         store.clone(),
@@ -92,6 +94,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         tailscale.into(),
     );
     let app = App {
+        drives: drives.clone(),
         hub: hub.clone(),
         importer: importer.clone(),
         gallery,
@@ -116,6 +119,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = hub.clone().run() => {}
         () = pasteboard.clone().run() => {}
         () = wireless.run() => {}
+        () = drives.run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}

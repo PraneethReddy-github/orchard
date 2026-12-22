@@ -24,6 +24,7 @@ use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
+use orchard_service::space::Drives;
 use tokio::task::JoinSet;
 
 const PHONE: &str = "0000-PHONE";
@@ -62,9 +63,12 @@ impl Service {
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
         let exporter = Exporter::new(hub.clone(), store.clone());
+        let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.join("received");
-        let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
+        let exchange =
+            Exchange::new(hub.clone(), store.clone(), pasteboard.clone(), received).unwrap();
         let app = App {
+            drives: drives.clone(),
             hub: hub.clone(),
             importer: importer.clone(),
             gallery,
@@ -81,6 +85,7 @@ impl Service {
         let owner = dir.metadata().unwrap().uid();
         let mut tasks = JoinSet::new();
         tasks.spawn(server::serve(listener, app, owner));
+        tasks.spawn(drives.run());
         tasks.spawn(hub.run());
         tasks.spawn(importer.run());
         Self {
@@ -1114,4 +1119,31 @@ async fn an_export_takes_the_edit_and_names_what_it_could_not_read() {
     service.call(export(jpeg())).await.unwrap();
     let result = settled_export(&service).await.result.unwrap();
     assert_eq!((result.made, result.failed), (0, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_measures_only_drives_that_are_there() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let usage = async || match service.call(Request::Usage).await.unwrap() {
+        Reply::Usage(report) => report,
+        other => panic!("wrong reply: {other:?}"),
+    };
+    let first = usage().await;
+    let (phone, saved) = (&first.devices[0], &first.archives[0]);
+    assert_eq!(phone.usage.all, saved.usage.all);
+    assert_eq!(phone.usage.saved, phone.usage.all);
+    assert!(phone.usage.all.items > 0 && phone.scan.is_some_and(|s| s.complete));
+    until(&mut updates, |s| s.drives.len() == 1).await;
+    assert_eq!(usage().await.archives[0].history.len(), 1);
+
+    // The folder is there, but it is not the archive any more.
+    let path = Path::new(&archive.path);
+    std::fs::rename(path, path.with_extension("away")).unwrap();
+    std::fs::create_dir(path).unwrap();
+    let away = usage().await;
+    assert_eq!(away.archives[0].usage.all, first.archives[0].usage.all);
+    until(&mut updates, |s| s.drives.is_empty()).await;
 }

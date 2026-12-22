@@ -201,6 +201,13 @@ impl Archive {
         &self.root
     }
 
+    /// Bytes in total and free on its drive.
+    pub fn space(&self) -> io::Result<(u64, u64)> {
+        let stats = rustix::fs::fstatvfs(&self.root)?;
+        let size = stats.f_frsize;
+        Ok((stats.f_blocks * size, stats.f_bavail * size))
+    }
+
     pub fn free_bytes(&self) -> io::Result<u64> {
         let stats = rustix::fs::fstatvfs(&self.root)?;
         Ok(stats.f_bavail * stats.f_frsize)
