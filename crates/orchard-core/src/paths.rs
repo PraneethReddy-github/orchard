@@ -94,6 +94,11 @@ impl Paths {
         self.cache.join("opened")
     }
 
+    /// Folders that wait for a phone, packed.
+    pub fn outgoing(&self) -> PathBuf {
+        self.data.join("outgoing")
+    }
+
     /// Where devices are mounted.
     pub fn mounts(&self) -> PathBuf {
         self.runtime.join("mounts")

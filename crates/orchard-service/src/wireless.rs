@@ -68,7 +68,7 @@ impl Wireless {
             let wanted = self.settings.borrow_and_update().wireless.clone();
             if !wanted.on {
                 self.exchange.set_state(WirelessState::Off);
-                if self.wait(&wanted, None).await.is_err() {
+                if self.wait(&wanted).await.is_err() {
                     return;
                 }
                 continue;
@@ -95,7 +95,7 @@ impl Wireless {
                     tracing::info!(?reason, "phones cannot connect");
                     let state = WirelessState::Problem { reason, detail };
                     self.exchange.set_state(state);
-                    self.wait(&wanted, Some(MINUTE)).await.map(|_| ())
+                    self.wait(&wanted).await.map(|_| ())
                 }
             };
             if ended.is_err() {
@@ -118,12 +118,11 @@ impl Wireless {
                     tracing::error!("the connection for phones ended by itself");
                     return Ok(());
                 }
-                changed = self.wait(wanted, Some(MINUTE)) => if changed? {
+                changed = self.wait(wanted) => if changed? {
                     // The settings or the wish of the person.
                     return Ok(());
                 }
             }
-            self.exchange.tidy();
             if Instant::now() >= renew {
                 return Ok(());
             }
@@ -137,23 +136,17 @@ impl Wireless {
         }
     }
 
-    /// Waits for other settings, a wish to try again, or the time. True unless the time was up.
-    async fn wait(
-        &mut self,
-        known: &WirelessSettings,
-        time: Option<Duration>,
-    ) -> Result<bool, watch::error::RecvError> {
-        let pause = async {
-            match time {
-                Some(time) => tokio::time::sleep(time).await,
-                None => std::future::pending().await,
-            }
-        };
+    /// Waits for other settings, a wish to try again, or a minute. True unless the time was up.
+    /// Also while the connection is off, because what waits for a phone ends then too.
+    async fn wait(&mut self, known: &WirelessSettings) -> Result<bool, watch::error::RecvError> {
         let retry = self.retry.clone();
         tokio::select! {
             changed = self.settings.wait_for(|s| s.wireless != *known) => changed.map(|_| true),
             () = retry.notified() => Ok(true),
-            () = pause => Ok(false),
+            () = tokio::time::sleep(MINUTE) => {
+                self.exchange.tidy();
+                Ok(false)
+            }
         }
     }
 

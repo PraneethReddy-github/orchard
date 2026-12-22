@@ -82,8 +82,14 @@ impl Fixture {
         );
         let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.path().join("received");
-        let exchange =
-            Exchange::new(hub.clone(), store.clone(), pasteboard.clone(), received).unwrap();
+        let exchange = Exchange::new(
+            hub.clone(),
+            store.clone(),
+            pasteboard.clone(),
+            received,
+            dir.path().join("outgoing"),
+        )
+        .unwrap();
         let app = App {
             drives,
             hub: hub.clone(),

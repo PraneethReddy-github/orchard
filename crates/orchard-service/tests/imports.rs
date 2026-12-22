@@ -73,8 +73,14 @@ impl Service {
         );
         let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.join("received");
-        let exchange =
-            Exchange::new(hub.clone(), store.clone(), pasteboard.clone(), received).unwrap();
+        let exchange = Exchange::new(
+            hub.clone(),
+            store.clone(),
+            pasteboard.clone(),
+            received,
+            dir.join("outgoing"),
+        )
+        .unwrap();
         let app = App {
             drives: drives.clone(),
             hub: hub.clone(),

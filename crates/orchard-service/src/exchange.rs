@@ -3,11 +3,13 @@
 //! The network side lives in `orchard-gateway` and knows only [`Door`].
 
 use std::collections::HashSet;
+use std::fs::DirBuilder;
 use std::io;
 use std::net::IpAddr;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +29,7 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
 use crate::hub::{Hub, lock, now, storage};
+use crate::pack::pack;
 use crate::pasteboard::Pasteboard;
 
 const HOUR: i64 = 3_600_000;
@@ -64,6 +67,9 @@ pub struct Exchange {
     pub(crate) pairing: Pairing,
     /// Used unless the settings name another folder.
     folder: PathBuf,
+    /// Holds only packed folders that wait for a phone.
+    outgoing: PathBuf,
+    packing: Mutex<()>,
     inner: Mutex<Inner>,
     /// The ids of all phones, for requests that must end with their phone.
     present: watch::Sender<HashSet<String>>,
@@ -147,6 +153,7 @@ impl Exchange {
         store: Arc<Mutex<Store>>,
         pasteboard: Arc<Pasteboard>,
         folder: PathBuf,
+        outgoing: PathBuf,
     ) -> Result<Arc<Self>, StoreError> {
         let (phones, records) = {
             let store = lock(&store);
@@ -163,6 +170,8 @@ impl Exchange {
             pasteboard,
             pairing: Pairing::default(),
             folder,
+            outgoing,
+            packing: Mutex::default(),
             inner: Mutex::new(Inner {
                 state: WirelessState::Off,
                 phones,
@@ -268,6 +277,7 @@ impl Exchange {
             present.remove(id);
         });
         self.publish();
+        self.drop_packed();
         lock(&self.store).remove_phone(id).map_err(storage)
     }
 
@@ -290,22 +300,48 @@ impl Exchange {
         Ok(())
     }
 
+    /// Offers files to a phone. Folders are packed first, which can take minutes.
     pub fn send_files(&self, phone: &str, paths: &[String]) -> Result<(), Failure> {
-        {
-            let inner = lock(&self.inner);
-            let phone = inner.phones.iter().find(|(p, _)| p.id == phone);
-            let (phone, _) = phone.ok_or_else(unknown)?;
-            if !phone.rights.get_files {
-                return Err(refused("This phone may not fetch files."));
-            }
-        }
         if paths.is_empty() {
             return Err(refused("Choose at least one file."));
         }
-        let files = paths
+        self.may_add(phone, paths.len())?;
+        // Asked once, so that a folder is never packed without its turn.
+        let chosen: Vec<(&Path, bool)> = paths
             .iter()
-            .map(|path| to_send(Path::new(path)))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|path| (Path::new(path), Path::new(path).is_dir()))
+            .collect();
+        // Everything is looked at before the long part begins.
+        for (path, _) in chosen.iter().filter(|(_, is_folder)| !is_folder) {
+            to_send(path)?;
+        }
+        let has_folder = chosen.iter().any(|(_, is_folder)| *is_folder);
+        let turn = has_folder.then(|| lock(&self.packing));
+        let files = chosen
+            .iter()
+            .map(|(path, is_folder)| {
+                if *is_folder {
+                    self.packed(phone, path)
+                } else {
+                    to_send(path)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let added = now();
+        let done = files.and_then(|files| {
+            // Much can have changed while a folder was packed.
+            self.may_add(phone, files.len())?;
+            self.add(record(phone, false, files, added, added + LIFETIME))
+        });
+        drop(turn);
+        self.publish();
+        self.drop_packed();
+        done
+    }
+
+    /// Whether a phone may fetch files, and so many more can wait for it.
+    fn may_add(&self, phone: &str, files: usize) -> Result<(), Failure> {
+        self.may_get_files(phone)?;
         let open = |r: &&Record| r.is_open() && r.summary.phone == phone && !r.summary.incoming;
         let waiting: usize = lock(&self.inner)
             .records
@@ -313,13 +349,85 @@ impl Exchange {
             .filter(open)
             .map(|r| r.files.len())
             .sum();
-        if waiting + files.len() > MAX_SENT {
+        if waiting + files > MAX_SENT {
             return Err(refused("At most 100 files can wait for one phone."));
         }
-        let added = now();
-        self.add(record(phone, false, files, added, added + LIFETIME))?;
-        self.publish();
         Ok(())
+    }
+
+    fn may_get_files(&self, phone: &str) -> Result<(), Failure> {
+        let inner = lock(&self.inner);
+        let phone = inner.phones.iter().find(|(p, _)| p.id == phone);
+        let (phone, _) = phone.ok_or_else(unknown)?;
+        if phone.rights.get_files {
+            Ok(())
+        } else {
+            Err(refused("This phone may not fetch files."))
+        }
+    }
+
+    /// Packs a folder for a phone. Only while `packing` is held.
+    fn packed(&self, phone: &str, folder: &Path) -> Result<File, Failure> {
+        let shown = folder.display();
+        if !folder.is_absolute() {
+            return Err(refused(&format!("{shown} is no full path.")));
+        }
+        let name = folder.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or_else(|| refused(&format!("{shown} cannot be sent as a whole.")))?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.outgoing)
+            .map_err(|error| refused(&format!("The ZIP file has no place: {error}.")))?;
+        // It would pack itself, and Orchard's own records with it.
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        if real(&self.outgoing).starts_with(real(folder)) {
+            return Err(refused(&format!(
+                "{shown} holds Orchard's own data. Send a part of it."
+            )));
+        }
+        let id = uuid::Uuid::new_v4().simple();
+        let to = self.outgoing.join(format!("{id}.zip"));
+        let may_go_on = || {
+            self.may_get_files(phone)
+                .map_err(|failure| failure.message)?;
+            has_room(&self.outgoing, 0)
+                .map_err(|_| "There is not enough free space to pack the folder.".to_owned())
+        };
+        pack(folder, name, &to, &may_go_on).map_err(|message| refused(&message))?;
+        Ok(File {
+            name: format!("{name}.zip"),
+            ..to_send(&to)?
+        })
+    }
+
+    /// Removes the packed folders that no phone can fetch any more.
+    fn drop_packed(&self) {
+        // Whoever is packing does this afterwards.
+        let _turn = match self.packing.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let Ok(entries) = std::fs::read_dir(&self.outgoing) else {
+            return;
+        };
+        let wanted: HashSet<PathBuf> = lock(&self.inner)
+            .records
+            .iter()
+            .filter(|record| record.is_open())
+            .flat_map(|record| &record.files)
+            .filter(|file| !file.done && !file.refused)
+            .filter_map(|file| file.source.as_ref())
+            .map(|source| source.path.clone())
+            .collect();
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if !wanted.contains(&path)
+                && let Err(error) = std::fs::remove_file(&path)
+            {
+                tracing::warn!(%error, "could not remove a packed folder");
+            }
+        }
     }
 
     pub fn answer_offer(&self, id: &str, accept: bool) -> Result<(), Failure> {
@@ -340,6 +448,7 @@ impl Exchange {
     pub fn remove_exchange(&self, id: &str) -> Result<(), Failure> {
         lock(&self.inner).records.retain(|r| r.summary.id != id);
         self.publish();
+        self.drop_packed();
         lock(&self.store).remove_exchange(id).map_err(storage)
     }
 
@@ -384,6 +493,7 @@ impl Exchange {
             }
         }
         self.publish();
+        self.drop_packed();
     }
 
     /// The folder for files from phones, created if it is the usual one.
@@ -581,9 +691,7 @@ fn to_send(path: &Path) -> Result<File, Failure> {
         .metadata()
         .map_err(|error| refused(&format!("{shown} cannot be sent: {error}.")))?;
     if !found.is_file() {
-        return Err(refused(&format!(
-            "{shown} is no file. Pack folders into an archive first."
-        )));
+        return Err(refused(&format!("{shown} is no file.")));
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(File {
@@ -1076,6 +1184,7 @@ async fn finish(
             }
             Ok(())
         });
+        exchange.drop_packed();
         settled.map_err(|error| failed("the list of files", &error.message))
     })
     .await

@@ -316,6 +316,10 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .assets(&filter, offset, limit)
             .map(|(revision, assets)| Reply::Assets { revision, assets }),
         Request::Usage => app.drives.report().map(Reply::Usage),
+        Request::SendFiles { phone, paths } => app
+            .exchange
+            .send_files(&phone, &paths)
+            .map(|()| Reply::Done),
         Request::Pieces { udid, key } => gallery.pieces(&udid, &key).map(Reply::Pieces),
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {
@@ -454,10 +458,6 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             app.exchange.share_clipboard(minutes).map(|()| Reply::Done)
         }
         Request::ShareClip { id } => app.exchange.share_clip(id).map(|()| Reply::Done),
-        Request::SendFiles { phone, paths } => app
-            .exchange
-            .send_files(&phone, &paths)
-            .map(|()| Reply::Done),
         Request::AnswerOffer { id, accept } => {
             app.exchange.answer_offer(&id, accept).map(|()| Reply::Done)
         }

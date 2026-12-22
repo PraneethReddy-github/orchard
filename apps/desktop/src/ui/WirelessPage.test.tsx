@@ -7,18 +7,22 @@ import type { Request } from '../bindings/Request'
 import type { Settings } from '../bindings/Settings'
 import type { Wireless } from '../bindings/Wireless'
 import { recipes, type Step } from '../recipes'
-import { PairingQuestion, WirelessPage } from './WirelessPage'
+import { PairingQuestion, WirelessPage, useSending } from './WirelessPage'
 
-const calls = vi.hoisted((): { list: Request[]; files: string[] | null } => ({
-  list: [],
-  files: null,
-}))
+const calls = vi.hoisted(
+  (): { list: Request[]; files: string[] | null; packing: Promise<unknown> | undefined } => ({
+    list: [],
+    files: null,
+    packing: undefined,
+  }),
+)
 type Drop = (event: { payload: unknown }) => void
 const drops = vi.hoisted((): { tell: Drop | undefined } => ({ tell: undefined }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (name: string, args?: { request: Request }) => {
     if (name === 'choose_files') return Promise.resolve(calls.files)
     if (args) calls.list.push(args.request)
+    if (args?.request.method === 'send_files' && calls.packing) return calls.packing
     if (args?.request.method === 'pairing_code') {
       const data = { code: 'ABCD2345', until: 1_760_000_000_000 }
       return Promise.resolve({ kind: 'pairing_code', data })
@@ -79,9 +83,14 @@ const offer: Exchanged = {
   done_bytes: 0,
 }
 
+function Page(props: Omit<Parameters<typeof WirelessPage>[0], 'sending'> & { away?: boolean }) {
+  const sending = useSending()
+  return props.away ? null : <WirelessPage {...props} sending={sending} />
+}
+
 function show(wireless: Partial<Wireless>, saved: Settings = settings, save = vi.fn()) {
   render(
-    <WirelessPage
+    <Page
       wireless={{ ...ready, ...wireless }}
       clipboard={clipboard}
       settings={saved}
@@ -94,6 +103,7 @@ function show(wireless: Partial<Wireless>, saved: Settings = settings, save = vi
 beforeEach(() => {
   calls.list = []
   calls.files = null
+  calls.packing = undefined
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true
   }
@@ -186,4 +196,28 @@ test('every recipe that connects sends its key', () => {
       expect(step).toContain('Authorization = Orchard ▸ access')
     }
   }
+})
+
+test('a folder that is packed is still reported after leaving the page', async () => {
+  let fail: (reason: unknown) => void = () => undefined
+  calls.packing = new Promise((_, reject) => {
+    fail = reject
+  })
+  const props = {
+    wireless: { ...ready, phones: [phone] },
+    clipboard,
+    settings,
+    onSave: vi.fn(),
+  }
+  const { rerender } = render(<Page {...props} />)
+  drops.tell?.({ payload: { paths: ['/home/me/Trip'], position: { x: 1, y: 1 } } })
+  expect(await screen.findByText(/^Preparing/)).toBeTruthy()
+  rerender(<Page {...props} away />)
+  rerender(<Page {...props} />)
+  expect(screen.getByText(/^Preparing/)).toBeTruthy()
+  rerender(<Page {...props} away />)
+  fail({ code: 'bad_request', message: 'No room.' })
+  rerender(<Page {...props} />)
+  expect(await screen.findByText('No room.')).toBeTruthy()
+  expect(screen.queryByText(/^Preparing/)).toBeNull()
 })

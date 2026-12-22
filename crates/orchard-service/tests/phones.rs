@@ -63,6 +63,7 @@ impl Desk {
             store.clone(),
             pasteboard.clone(),
             dir.path().join("received"),
+            dir.path().join("outgoing"),
         )
         .unwrap();
         let mut tasks = JoinSet::new();
@@ -483,6 +484,56 @@ async fn an_exchange_survives_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_folder_goes_to_the_phone_as_one_file_that_is_removed_afterwards() {
+    let mut desk = Desk::new();
+    let mut phone = desk.open().await;
+    let id = desk.pair(&mut phone, EVERYTHING).await;
+    let folder = desk.dir.path().join("Trip");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("plan.txt"), b"left, then right").unwrap();
+    let folder = folder.to_str().unwrap().to_owned();
+    let packed = || {
+        let files = std::fs::read_dir(desk.dir.path().join("outgoing")).unwrap();
+        files.count()
+    };
+
+    // One of several that cannot be sent leaves nothing behind.
+    let both = [folder.clone(), "/nonexistent".into()];
+    assert!(desk.exchange.send_files(&id, &both).is_err());
+    assert!(desk.exchange.send_files(&id, &["/".into()]).is_err());
+    let own = desk.dir.path().to_str().unwrap().to_owned();
+    let refused = desk.exchange.send_files(&id, &[own]).unwrap_err();
+    assert!(refused.message.contains("Orchard's own data"));
+
+    desk.exchange
+        .send_files(&id, std::slice::from_ref(&folder))
+        .unwrap();
+    assert_eq!(packed(), 1);
+    let (_, outbox) = phone.json(Method::GET, "outbox", None).await;
+    assert_eq!(outbox["items"][0]["name"], "Trip.zip");
+    let path = format!("outbox/{}", outbox["items"][0]["item"].as_str().unwrap());
+    let got = phone.request(Method::GET, &path, None).await;
+    let content = got.bytes().await.unwrap();
+    assert!(content.starts_with(b"PK"));
+    assert!(content.windows(16).any(|part| part == b"left, then right"));
+    let saved = format!("{path}/saved");
+    assert_eq!(phone.json(Method::POST, &saved, None).await.0, 200);
+    assert_eq!(packed(), 0);
+    assert_eq!(phone.json(Method::POST, &saved, None).await.0, 200);
+
+    // The same when it is taken back, or the phone loses its access.
+    desk.exchange
+        .send_files(&id, std::slice::from_ref(&folder))
+        .unwrap();
+    let last = desk.exchanged()[0].id.clone();
+    desk.exchange.remove_exchange(&last).unwrap();
+    assert_eq!(packed(), 0);
+    desk.exchange.send_files(&id, &[folder]).unwrap();
+    desk.exchange.remove_phone(&id).unwrap();
+    assert_eq!(packed(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_counts_as_saved_only_when_the_phone_says_so() {
     let mut desk = Desk::new();
     let mut phone = desk.open().await;
@@ -494,8 +545,6 @@ async fn a_file_counts_as_saved_only_when_the_phone_says_so() {
         desk.write("unwanted.txt", b"no"),
     ];
     assert!(desk.exchange.send_files("nobody", &paths).is_err());
-    let folder = desk.dir.path().to_str().unwrap().to_owned();
-    assert!(desk.exchange.send_files(&id, &[folder]).is_err());
     desk.exchange.send_files(&id, &paths).unwrap();
     let (_, outbox) = phone.json(Method::GET, "outbox", None).await;
     let item = |index: usize| outbox["items"][index]["item"].as_str().unwrap().to_owned();
@@ -791,7 +840,14 @@ fn unfinished_files_of_an_earlier_run_are_removed() {
     let open = || Ok(Arc::new(Fake::new()) as Arc<dyn Clipboard>);
     let clips = dir.path().join("clips.db");
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), clips, Box::new(open)).unwrap();
-    Exchange::new(hub, store, pasteboard, folder.clone()).unwrap();
+    Exchange::new(
+        hub,
+        store,
+        pasteboard,
+        folder.clone(),
+        dir.path().join("outgoing"),
+    )
+    .unwrap();
     let left = |name: &str| folder.join(name).exists();
     assert!(!left(".orchard-part-old") && left(".orchard-part-new") && left("photo.jpg"));
 }

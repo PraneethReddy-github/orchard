@@ -24,7 +24,7 @@ import { CopyStrip } from './ui/CopyStrip'
 import { ExportStrip } from './ui/Export'
 import { FilesPage, type Spots } from './ui/FilesPage'
 import { TransferStrip } from './ui/TransferStrip'
-import { PairingQuestion, WirelessPage } from './ui/WirelessPage'
+import { PairingQuestion, WirelessPage, useSending } from './ui/WirelessPage'
 import { TrustBadge } from './ui/TrustBadge'
 
 type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'files' | 'phones' | 'settings'
@@ -38,6 +38,7 @@ export function App() {
   useWantedPage((wanted) => {
     if (wanted === 'clipboard' || wanted === 'phones') setPage(wanted)
   })
+  const sending = useSending()
   const { settings, error, save } = useSettings(service.state === 'connected')
 
   useEffect(() => {
@@ -188,6 +189,7 @@ export function App() {
         ) : page === 'phones' ? (
           <WirelessPage
             wireless={snapshot.wireless}
+            sending={sending}
             saveError={error}
             clipboard={snapshot.clipboard}
             settings={settings}

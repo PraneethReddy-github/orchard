@@ -34,18 +34,42 @@ const usual: Rights = {
 
 type Send = (request: Request) => Promise<boolean>
 
+interface Sending {
+  count: number
+  error: string | undefined
+  send: (phone: string, paths: string[]) => Promise<void>
+}
+
+/** Lives above the page, because a large folder is still packed after somebody left the page. */
+export function useSending(): Sending {
+  const [count, setCount] = useState(0)
+  const [error, setError] = useState<string>()
+  const send = async (phone: string, paths: string[]) => {
+    setError(undefined)
+    setCount((n) => n + 1)
+    try {
+      await call({ method: 'send_files', params: { phone, paths } })
+    } catch (reason) {
+      setError(failureText(reason))
+    }
+    setCount((n) => n - 1)
+  }
+  return { count, error, send }
+}
+
 /** Exchanges the clipboard and files with phones over the network. */
 export function WirelessPage(props: {
   wireless: Wireless
   clipboard: ClipboardState
+  sending: Sending
   settings: Settings | undefined
   saveError?: string | undefined
   onSave: (settings: Settings) => void
 }) {
-  const { wireless, settings } = props
+  const { wireless, settings, sending } = props
   const { phones, state } = wireless
   const [failure, setError] = useState<string>()
-  const error = failure ?? props.saveError
+  const error = failure ?? sending.error ?? props.saveError
   const [guide, setGuide] = useState(false)
   const only = phones.length === 1 ? phones[0] : undefined
 
@@ -59,10 +83,14 @@ export function WirelessPage(props: {
       return false
     }
   }
+  const sendFiles = (phone: string, paths: string[]) => {
+    setError(undefined)
+    return sending.send(phone, paths)
+  }
   useDroppedFiles((paths, x, y) => {
     const place = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-phone]')
     const phone = place?.dataset['phone'] ?? only?.id
-    if (phone) void send({ method: 'send_files', params: { phone, paths } })
+    if (phone) void sendFiles(phone, paths)
     else setError(t('phones.drop.which'))
   })
 
@@ -132,8 +160,11 @@ export function WirelessPage(props: {
         <section aria-labelledby="paired">
           <h2 id="paired">{t('phones.paired')}</h2>
           {phones.map((phone) => (
-            <PhoneCard key={phone.id} phone={phone} send={send} />
+            <PhoneCard key={phone.id} phone={phone} send={send} onSend={sendFiles} />
           ))}
+          <p className="quiet" role="status">
+            {sending.count > 0 && t('phones.preparing')}
+          </p>
           {phones.length === 0 && <p className="quiet">{t('phones.none')}</p>}
           {address && (
             <div className="actions start">
@@ -474,16 +505,22 @@ function RightsFields(props: {
   )
 }
 
-function PhoneCard({ phone, send }: { phone: Phone; send: Send }) {
+function PhoneCard(props: {
+  phone: Phone
+  send: Send
+  onSend: (phone: string, paths: string[]) => Promise<void>
+}) {
+  const { phone, send } = props
   const { id, name, rights } = phone
   const remove = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState<string>()
 
-  async function choose() {
+  async function choose(what: 'files' | 'folder') {
     setError(undefined)
     try {
-      const paths = await chooseFiles(true)
-      if (paths) await send({ method: 'send_files', params: { phone: id, paths } })
+      const folder = what === 'folder' ? await chooseFolder() : null
+      const paths = what === 'files' ? await chooseFiles(true) : folder === null ? null : [folder]
+      if (paths) await props.onSend(id, paths)
     } catch (reason) {
       setError(failureText(reason))
     }
@@ -504,10 +541,11 @@ function PhoneCard({ phone, send }: { phone: Phone; send: Send }) {
         )}
         {rights.get_files && (
           <div className="actions start">
-            <button onClick={() => void choose()}>
+            <button onClick={() => void choose('files')}>
               <PaperPlaneTiltIcon aria-hidden />
               {t('phones.send')}
             </button>
+            <button onClick={() => void choose('folder')}>{t('phones.send.folder')}</button>
             <span className="quiet">{t('phones.drop')}</span>
           </div>
         )}

@@ -139,7 +139,7 @@ enum Command {
     Files(FilesCommand),
     /// List the phones that may connect, and what was sent and received.
     Phones,
-    /// Offer files to a phone. It fetches them with its shortcut.
+    /// Offer files to a phone, and folders as ZIP files. It fetches them with its shortcut.
     Send {
         /// Name or identifier. Can be left out if there is only one phone.
         #[arg(long)]

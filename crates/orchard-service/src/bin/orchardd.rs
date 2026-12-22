@@ -93,6 +93,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         store.clone(),
         pasteboard.clone(),
         paths.received.clone(),
+        paths.outgoing(),
     )?;
     let tailscale = std::env::var_os("ORCHARD_TAILSCALE").unwrap_or_else(|| "tailscale".into());
     let wireless = Wireless::new(

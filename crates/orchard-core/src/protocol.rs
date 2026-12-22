@@ -214,7 +214,7 @@ pub enum Request {
     ShareClip {
         id: i64,
     },
-    /// Offers files to a phone.
+    /// Offers files to a phone. Folders are packed first, which can take a while.
     SendFiles {
         phone: String,
         paths: Vec<String>,

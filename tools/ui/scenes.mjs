@@ -604,7 +604,10 @@ const scenes = {
   },
 
   async phones({ start }) {
-    const files = { "Itinerary Lisbon.pdf": Buffer.alloc(48_000, 7) };
+    const files = {
+      "Itinerary Lisbon.pdf": Buffer.alloc(48_000, 7),
+      "Lisbon/tickets.txt": "Tram 28",
+    };
     const app = await start({ devices: [], size: small, files });
     await app.click("Send & receive");
     await app.sees("Nothing is reachable until you switch this on");
@@ -671,11 +674,25 @@ const scenes = {
     const names = "IMG_2041.HEIC\nIMG_2042.HEIC\nLetter.pdf";
     const { offer } = await phone("POST", "offers", { names });
     await app.sees("waits for your answer");
-    const paths = [join(app.home, "Itinerary Lisbon.pdf")];
+    const paths = ["Itinerary Lisbon.pdf", "Lisbon"].map((name) =>
+      join(app.home, name),
+    );
     const sent = await app.cli("send", "--phone", "mara’s iphone", ...paths);
     assert.equal(sent.code, 0, sent.out);
-    assert.match((await app.cli("phones")).out, /0 of 1 files to Mara/);
+    assert.match((await app.cli("phones")).out, /0 of 2 files to Mara/);
     await app.sees("can be fetched until");
+    // Another program than the one that packed it can open the folder.
+    const { items } = await phone("GET", "outbox");
+    assert.deepEqual(
+      items.map((item) => item.name),
+      ["Itinerary Lisbon.pdf", "Lisbon.zip"],
+    );
+    const waiting = join(app.home, "data/orchard/outgoing");
+    const [packed] = await readdir(waiting);
+    const listed = execFileSync("python3", [
+      ...["-m", "zipfile", "-l", join(waiting, packed)],
+    ]);
+    assert.match(listed.toString(), /Lisbon\/tickets\.txt/);
     await app.click("Share for 15 minutes");
     await app.sees("Phones can fetch whatever is on the clipboard");
     await app.shoot("phones-1366-light");
@@ -783,7 +800,10 @@ async function play(name, slot) {
   } catch (error) {
     await apps[0]?.shoot(`FAILED-${name}`).catch(() => {});
     process.exitCode = 1;
-    return `FAIL  ${name}: ${error.message}`;
+    const log = join(apps[0]?.home ?? "", "service.log");
+    const lines = await readFile(log, "utf8").catch(() => "");
+    const last = lines.trim().split("\n").slice(-12).join("\n");
+    return `FAIL  ${name}: ${error.message}\n${last}`;
   } finally {
     await Promise.all(apps.map((app) => app.stop()));
   }
