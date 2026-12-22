@@ -62,6 +62,19 @@ pub struct Settings {
     pub clipboard: ClipboardSettings,
     pub desktop: DesktopSettings,
     pub wireless: WirelessSettings,
+    pub backups: BackupSettings,
+}
+
+/// Both are off until somebody chooses them: one removes old backups, the other makes new
+/// ones for devices that were backed up before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct BackupSettings {
+    /// How many backups of each device stay.
+    pub keep: Option<u16>,
+    /// Days after which a connected device is backed up again.
+    pub every_days: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +197,7 @@ impl Default for Settings {
             clipboard: ClipboardSettings::default(),
             desktop: DesktopSettings::default(),
             wireless: WirelessSettings::default(),
+            backups: BackupSettings::default(),
         }
     }
 }
@@ -198,6 +212,9 @@ impl Settings {
         }
         if !(10..=2000).contains(&self.clipboard.items) {
             return Err("clipboard items must be between 10 and 2000");
+        }
+        if self.backups.keep == Some(0) || self.backups.every_days == Some(0) {
+            return Err("backups: a number must be 1 or higher");
         }
         self.wireless.validate()
     }

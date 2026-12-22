@@ -450,7 +450,7 @@ fn digest(file: &mut File, meter: &mut Meter) -> Result<String, Fail> {
     }
 }
 
-fn sync_dir(dir: &Dir) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Dir) -> io::Result<()> {
     trace(|| format!("sync {}", identity(dir).map_or(0, |id| id.inode)));
     // A handle that was opened by cap-std cannot be flushed, a fresh one can.
     match fsync(open_at(dir, ".", OFlags::DIRECTORY)?) {

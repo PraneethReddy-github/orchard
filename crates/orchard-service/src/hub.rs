@@ -10,8 +10,8 @@ use orchard_core::device::{
 use orchard_core::explore::ExplorerState;
 use orchard_core::product;
 use orchard_core::protocol::{
-    Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode, ExportState,
-    Failure, Health, Imports, Snapshot, Upkeep, Wireless,
+    BackupsState, Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode,
+    ExportState, Failure, Health, Imports, Snapshot, Upkeep, Wireless,
 };
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use orchard_core::usage::Space;
@@ -78,6 +78,7 @@ struct State {
     export: ExportState,
     drives: Vec<DriveSpace>,
     explorer: ExplorerState,
+    backups: BackupsState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -119,6 +120,7 @@ impl Hub {
             export: ExportState::default(),
             drives: Vec::new(),
             explorer: ExplorerState::default(),
+            backups: BackupsState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -137,6 +139,7 @@ impl Hub {
                 export: ExportState::default(),
                 drives: Vec::new(),
                 explorer: ExplorerState::default(),
+                backups: BackupsState::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -183,6 +186,12 @@ impl Hub {
     pub fn set_explorer(&self, explorer: ExplorerState) {
         let mut state = self.lock();
         state.explorer = explorer;
+        self.publish(&state);
+    }
+
+    pub fn set_backups(&self, backups: BackupsState) {
+        let mut state = self.lock();
+        state.backups = backups;
         self.publish(&state);
     }
 
@@ -554,6 +563,7 @@ impl Hub {
                 upkeep: state.upkeep.clone(),
                 wireless: state.wireless.clone(),
                 explorer: state.explorer.clone(),
+                backups: state.backups.clone(),
                 export: state.export.clone(),
                 drives: state.drives.clone(),
             };

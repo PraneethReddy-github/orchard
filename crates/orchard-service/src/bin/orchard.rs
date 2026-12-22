@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use orchard_core::backup::Backup;
 use orchard_core::catalog::Filter;
 use orchard_core::clips::{Clip, ClipKind, Hidden};
 use orchard_core::convert::Quality;
@@ -14,9 +15,9 @@ use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::explore::{Entry, EntryKind, FilePlace};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{
-    Bus, Check, ConnectedDevice, DriveSpace, ExportFrom, ExportItem, ExportState, ExportWhat,
-    Exported, Finding, Phone, Reply, Request, Snapshot, Started, UsageReport, Wireless,
-    WirelessState,
+    BackupStep, BackupsState, Bus, Check, ConnectedDevice, DriveSpace, ExportFrom, ExportItem,
+    ExportState, ExportWhat, Exported, Finding, Phone, Reply, Request, Snapshot, Started,
+    UsageReport, Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
@@ -137,6 +138,9 @@ enum Command {
     /// Look at files on a device and copy them. Photos on a device are only read.
     #[command(subcommand)]
     Files(FilesCommand),
+    /// Back up a whole device, and look after its backups.
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// List the phones that may connect, and what was sent and received.
     Phones,
     /// Offer files to a phone, and folders as ZIP files. It fetches them with its shortcut.
@@ -157,6 +161,65 @@ enum Command {
     /// Keep a second copy of an archive. Works offline and without the service.
     #[command(subcommand)]
     Replica(ReplicaCommand),
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Keep backups in this folder, or in a new one inside if it holds other things.
+    Folder { folder: PathBuf },
+    /// Make a backup. The device may ask for its passcode.
+    Create {
+        #[command(flatten)]
+        device: Chosen,
+        /// Go on although the drive may be too small.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// List backups, newest first.
+    List,
+    /// Read every file of a backup again. Exits with 2 if any is damaged.
+    Check {
+        /// As shown by `list`.
+        backup: String,
+        #[command(flatten)]
+        of: Owner,
+    },
+    /// Show how much changed from one backup to a later one.
+    Compare {
+        old: String,
+        new: String,
+        #[command(flatten)]
+        of: Owner,
+    },
+    /// Delete a backup. The newest good one of a device always stays.
+    Remove {
+        backup: String,
+        #[command(flatten)]
+        of: Owner,
+    },
+    /// Encrypt all backups of a device with a password, or stop that. Asks for the password,
+    /// or reads it from standard input.
+    Password {
+        state: Switch,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Stop what is being done with backups.
+    Stop,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(clap::Args)]
+struct Owner {
+    /// Name, identifier or its last characters of the device that was backed up. Needed only
+    /// if two have a backup of the same time.
+    #[arg(long)]
+    device: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -492,6 +555,7 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 );
             }
         }
+        Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
         Command::Phones => {
             let wireless = snapshot(&mut client).await?.wireless;
             if json {
@@ -707,6 +771,249 @@ async fn known(client: &mut Client, text: &str) -> anyhow::Result<String> {
         "several devices match: use a longer part of the identifier"
     );
     Ok(udid.clone())
+}
+
+impl Owner {
+    fn find(&self, made: &[Backup], id: &str) -> anyhow::Result<Backup> {
+        let mut found = made.iter().filter(|b| {
+            let is_wanted = |text: &String| b.udid.ends_with(text) || b.device == *text;
+            b.id == id && self.device.as_ref().is_none_or(is_wanted)
+        });
+        let backup = found.next().context("there is no such backup")?;
+        anyhow::ensure!(
+            found.next().is_none(),
+            "several devices have this backup: choose one with --device"
+        );
+        Ok(backup.clone())
+    }
+}
+
+async fn back_up(
+    command: BackupCommand,
+    client: &mut Client,
+    socket: &Path,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
+    let state = snapshot(client).await?.backups;
+    match command {
+        BackupCommand::Folder { folder } => {
+            let path = std::path::absolute(folder)?;
+            let path = path.to_str().context("its name is not valid text")?.into();
+            client.call(Request::ChooseBackupFolder { path }).await?;
+            let folder = snapshot(client).await?.backups.folder;
+            if json {
+                print_json(&folder)?;
+            } else if let Some(folder) = folder {
+                println!("Backups go to {}", printable(&folder.path));
+            }
+        }
+        BackupCommand::Create { device, confirm } => {
+            let udid = device.find(client).await?;
+            let request = Request::StartBackup {
+                udid: udid.clone(),
+                confirmed: confirm,
+            };
+            client.call(request).await?;
+            let state = backup_ended(socket, &udid, json).await?;
+            let made = state.made.iter().find(|b| b.udid == udid);
+            if json {
+                print_json(&made)?;
+            } else if let Some(made) = made {
+                println!("{}", backup_text(made));
+            }
+        }
+        BackupCommand::List => {
+            if json {
+                print_json(&state.made)?;
+            } else {
+                if let Some(problem) = state.folder.and_then(|folder| folder.problem) {
+                    eprintln!("{problem}");
+                }
+                for backup in &state.made {
+                    println!("{}", backup_text(backup));
+                }
+            }
+        }
+        BackupCommand::Check { backup, of } => {
+            let backup = of.find(&state.made, &backup)?;
+            let (udid, id) = (backup.udid, backup.id);
+            let request = Request::CheckBackup {
+                udid: udid.clone(),
+                id: id.clone(),
+            };
+            client.call(request).await?;
+            let state = backup_done(socket, &udid, json).await?;
+            let made = state.made.iter().find(|b| b.udid == udid && b.id == id);
+            let checked = made.and_then(|b| b.checked);
+            let checked = checked.with_context(|| {
+                let end = state.ended.get(&udid);
+                let problem = end.and_then(|end| end.problem.clone());
+                problem.unwrap_or_else(|| "the check was stopped".into())
+            })?;
+            if json {
+                print_json(&checked)?;
+            } else if checked.damaged == 0 {
+                println!("Every file is unchanged.");
+            } else {
+                println!("{} files are missing or damaged.", checked.damaged);
+            }
+            if checked.damaged > 0 {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        BackupCommand::Compare { old, new, of } => {
+            let old = of.find(&state.made, &old)?;
+            let request = Request::CompareBackups {
+                udid: old.udid,
+                old: old.id,
+                new,
+            };
+            let Reply::BackupDifference(found) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&found)?;
+            } else {
+                println!("{:>8} new, {}", found.added, size(found.added_bytes));
+                println!(
+                    "{:>8} changed, {}",
+                    found.changed,
+                    size(found.changed_bytes)
+                );
+                println!("{:>8} gone, {}", found.removed, size(found.removed_bytes));
+                println!("{:>8} the same", found.same);
+            }
+        }
+        BackupCommand::Remove { backup, of } => {
+            let backup = of.find(&state.made, &backup)?;
+            let udid = backup.udid.clone();
+            let request = Request::RemoveBackup {
+                udid: backup.udid,
+                id: backup.id,
+            };
+            client.call(request).await?;
+            backup_ended(socket, &udid, json).await?;
+        }
+        BackupCommand::Password { state, device } => {
+            let udid = device.find(client).await?;
+            let on = matches!(state, Switch::On);
+            if on {
+                eprintln!(
+                    "Without this password nobody can read or restore these backups. It cannot be recovered."
+                );
+            }
+            let password = tokio::task::spawn_blocking(move || ask_password(on)).await??;
+            let request = Request::ProtectBackups {
+                udid: udid.clone(),
+                password: Hidden(password),
+                on,
+            };
+            client.call(request).await?;
+            eprintln!("Confirm it on the device.");
+            backup_ended(socket, &udid, json).await?;
+            if !json {
+                println!(
+                    "{}",
+                    if on {
+                        "New backups are encrypted."
+                    } else {
+                        "New backups are not encrypted."
+                    }
+                );
+            }
+        }
+        BackupCommand::Stop => {
+            client.call(Request::StopBackup).await?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Waits for the end of the task, which has to have worked.
+async fn backup_ended(socket: &Path, udid: &str, json: bool) -> anyhow::Result<BackupsState> {
+    let state = backup_done(socket, udid, json).await?;
+    let end = state.ended.get(udid).context("it was stopped")?;
+    if let Some(problem) = &end.problem {
+        anyhow::bail!("{}", printable(problem));
+    }
+    Ok(state)
+}
+
+/// Waits until nothing is being done with the backups of the device.
+async fn backup_done(socket: &Path, udid: &str, json: bool) -> anyhow::Result<BackupsState> {
+    let mut updates = Client::connect(socket).await?.subscribe().await?;
+    let mut last = String::new();
+    loop {
+        let state = updates.next().await?.backups;
+        let Some(task) = state.task.as_ref().filter(|task| task.udid == udid) else {
+            return Ok(state);
+        };
+        let text = match (task.step, task.percent) {
+            (BackupStep::Preparing, _) => "preparing".into(),
+            (BackupStep::Waiting, _) => {
+                "waiting for the device, which may ask for its passcode".into()
+            }
+            (BackupStep::Receiving, Some(percent)) => format!("{percent} %, {}", size(task.bytes)),
+            (BackupStep::Receiving, None) => size(task.bytes),
+            (BackupStep::Checking, _) => format!("checking, {}", size(task.bytes)),
+        };
+        if !json && text != last {
+            eprintln!("{text}");
+            last = text;
+        }
+    }
+}
+
+fn backup_text(backup: &Backup) -> String {
+    let mut text = format!(
+        "{}  {}, iOS {}, {}",
+        backup.id,
+        printable(&backup.device),
+        printable(&backup.os_version),
+        size(backup.bytes)
+    );
+    if backup.encrypted {
+        text += ", encrypted";
+    }
+    match backup.checked {
+        Some(checked) if checked.damaged > 0 => {
+            text += &format!(", {} files damaged", checked.damaged);
+        }
+        Some(checked) => text += &format!(", checked {}", date(checked.at)),
+        None => {}
+    }
+    text
+}
+
+/// Typed text is not shown. Anything but a terminal has to send one line.
+fn ask_password(twice: bool) -> anyhow::Result<String> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    let input = std::io::stdin();
+    let read = |label: &str| -> anyhow::Result<String> {
+        if !label.is_empty() {
+            eprint!("{label}: ");
+        }
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        let line = line.strip_suffix('\n').unwrap_or(&line);
+        Ok(line.strip_suffix('\r').unwrap_or(line).to_owned())
+    };
+    let Ok(shown) = tcgetattr(&input) else {
+        return read("");
+    };
+    let mut hidden = shown.clone();
+    hidden.local_modes.remove(LocalModes::ECHO);
+    hidden.local_modes.insert(LocalModes::ECHONL);
+    tcsetattr(&input, OptionalActions::Flush, &hidden)?;
+    let typed = read("Password").and_then(|first| {
+        anyhow::ensure!(
+            !twice || read("Again")? == first,
+            "the two passwords are not the same"
+        );
+        Ok(first)
+    });
+    tcsetattr(&input, OptionalActions::Flush, &shown)?;
+    typed
 }
 
 impl Chosen {

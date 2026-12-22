@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import https from "node:https";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { phone, tablet } from "./devices.mjs";
 import { App, until } from "./driver.mjs";
 import { pictures } from "./pictures.mjs";
@@ -482,6 +483,76 @@ const scenes = {
     await app.shoot("storage-usage-1366-dark");
     await app.click("Video");
     await app.sees("1 item");
+  },
+
+  async backups({ start }) {
+    const ids = ["aa", "bb", "cc"].map((start) => start.padEnd(40, "0"));
+    const files = Object.fromEntries(
+      ids.map((id, n) => [
+        `device/${id.slice(0, 2)}/${id}`,
+        Buffer.alloc(3e5 * (n + 1), n + 1),
+      ]),
+    );
+    const app = await start({
+      devices: [{ ...phone, backup: "device", chunk_delay_ms: 700 }],
+      size: small,
+      files: {
+        ...files,
+        "device/Manifest.plist": `<plist version="1.0"><dict><key>IsEncrypted</key><false/></dict></plist>`,
+        "drive/letter.txt": "not a backup",
+      },
+    });
+    const list = new DatabaseSync(join(app.home, "device/Manifest.db"));
+    list.exec("CREATE TABLE Files (fileID TEXT, flags INTEGER)");
+    for (const id of ids)
+      list.prepare("INSERT INTO Files VALUES (?, 1)").run(id);
+    list.close();
+    await app.click("Storage");
+    await app.sees("Choose a folder for backups…");
+    const early = await app.cli("backup", "create");
+    assert.equal(early.code, 1);
+    const folder = await app.cli("backup", "folder", join(app.home, "drive"));
+    assert.match(folder.out, /drive\/Device backups/);
+    await app.sees("They leave out saved passwords");
+    // The phone in this scene uses more than the drive of a test machine may have.
+    await app.request("start_backup", { udid: phone.udid, confirmed: true });
+    await app.sees("Backing up…");
+    await app.shoot("backups-running-1366-light", { moving: true });
+    await app.sees("of it new");
+    await writeFile(join(app.home, `device/bb/${ids[1]}`), "changed");
+    assert.equal((await app.cli("backup", "create", "--confirm")).code, 0);
+    await until("two backups", () =>
+      app.run(`document.querySelectorAll('.made > li').length === 2`),
+    );
+    await app.click("Compare");
+    await app.sees("changed (");
+    const { made } = (await app.request("snapshot")).data.backups;
+    assert.equal(made.length, 2);
+    // Damage in a file that both share, with the size as it was.
+    const shared = join(phone.udid, ids[0].slice(0, 2), ids[0]);
+    const newest = join(
+      app.home,
+      "drive/Device backups",
+      phone.udid,
+      made[0].id,
+    );
+    await writeFile(join(newest, shared), Buffer.alloc(3e5, 9));
+    const check = await app.cli("backup", "check", made[0].id);
+    assert.equal(check.code, 2, check.out);
+    await app.sees("The next backup will not build on it.");
+    await app.run(`document.querySelector('.backups').scrollIntoView()`);
+    await app.shoot("backups-damaged-1366-light");
+    await app.click("Set a password…");
+    await app.sees("Without it nobody can read or restore these backups");
+    for (const key of [..."secret", TAB, ..."secret"]) await app.press(key);
+    await app.shoot("backups-password-1366-light");
+    await app.press(ENTER);
+    await app.sees("New backups of this device are encrypted.");
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Storage");
+    await app.sees("New backups of this device are encrypted.");
+    await app.shoot("backups-1366-dark");
   },
 
   async files({ start }) {

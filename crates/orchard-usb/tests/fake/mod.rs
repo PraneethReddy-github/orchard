@@ -33,6 +33,7 @@ pub const AFC_PORT: u16 = 50001;
 pub const DIAGNOSTICS_PORT: u16 = 50002;
 const HOUSE_ARREST_PORT: u16 = 50003;
 const APPS_PORT: u16 = 50004;
+const BACKUP_PORT: u16 = 50005;
 pub const STEP: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -586,6 +587,21 @@ pub struct State {
     /// How long `Pair` and `Unpair` wait before answering.
     pub reply_delay: Duration,
     pub afc: Afc,
+    pub backup: Backup,
+}
+
+/// What the phone does when it is asked for a backup.
+#[derive(Clone, Default)]
+pub struct Backup {
+    /// Messages of the protocol that the computer has to answer, for example to move something.
+    pub orders: Vec<Value>,
+    /// Paths below the folder with all backups, and contents.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Hangs up in the middle of the last file.
+    pub cut: bool,
+    /// Never says anything after the files.
+    pub hang: bool,
+    pub error: Option<(i64, &'static str)>,
 }
 
 pub struct Shared {
@@ -907,6 +923,9 @@ async fn serve(mut stream: UnixStream, shared: Arc<Shared>) {
                                 AFC_PORT => afc(stream, shared, false).await,
                                 HOUSE_ARREST_PORT => house_arrest(stream, shared).await,
                                 APPS_PORT => list_apps(stream).await,
+                                BACKUP_PORT => {
+                                    let _ = backup(stream, &shared).await;
+                                }
                                 DIAGNOSTICS_PORT => diagnostics(stream, &shared, &device).await,
                                 _ => lockdown(stream, shared, device).await,
                             }
@@ -927,7 +946,7 @@ async fn serve(mut stream: UnixStream, shared: Arc<Shared>) {
 fn serves(device: &Device, port: u16) -> bool {
     match port {
         LOCKDOWN_PORT => true,
-        AFC_PORT | HOUSE_ARREST_PORT | APPS_PORT => device.trusted,
+        AFC_PORT | HOUSE_ARREST_PORT | APPS_PORT | BACKUP_PORT => device.trusted,
         DIAGNOSTICS_PORT => device.trusted && device.diagnostics.is_some(),
         _ => false,
     }
@@ -1129,6 +1148,7 @@ fn start_service(request: &Dictionary, device: &Device) -> Dictionary {
         "com.apple.afc" => AFC_PORT,
         "com.apple.mobile.house_arrest" => HOUSE_ARREST_PORT,
         "com.apple.mobile.installation_proxy" => APPS_PORT,
+        "com.apple.mobilebackup2" => BACKUP_PORT,
         "com.apple.mobile.diagnostics_relay" if device.diagnostics.is_some() => DIAGNOSTICS_PORT,
         _ => return refusal("StartService", "InvalidService"),
     };
@@ -1157,6 +1177,96 @@ async fn house_arrest(mut stream: UnixStream, shared: Arc<Shared>) {
         shared.state().afc.room = 3 << 20;
         afc(stream, shared, true).await;
     }
+}
+
+async fn read_message(stream: &mut UnixStream) -> Option<Value> {
+    let size = stream.read_u32().await.ok()?;
+    let mut body = vec![0; size as usize];
+    stream.read_exact(&mut body).await.ok()?;
+    plist::from_bytes(&body).ok()
+}
+
+async fn write_message(stream: &mut UnixStream, message: Vec<Value>) -> Option<()> {
+    let mut body = Vec::new();
+    plist::to_writer_binary(&mut body, &Value::Array(message)).ok()?;
+    stream
+        .write_u32(u32::try_from(body.len()).ok()?)
+        .await
+        .ok()?;
+    stream.write_all(&body).await.ok()
+}
+
+/// Sends a backup the way a phone does: in its own order, and with all decisions its own.
+async fn backup(mut stream: UnixStream, shared: &Shared) -> Option<()> {
+    let plan = shared.state().backup.clone();
+    let stream = &mut stream;
+    let hello = vec![
+        "DLMessageVersionExchange".into(),
+        400u64.into(),
+        0u64.into(),
+    ];
+    write_message(stream, hello).await?;
+    read_message(stream).await?;
+    write_message(stream, vec!["DLMessageDeviceReady".into()]).await?;
+    read_message(stream).await?;
+    let version = dict([
+        ("MessageName", "Response".into()),
+        ("ErrorCode", 0u64.into()),
+        ("ProtocolVersion", Value::Real(2.1)),
+    ]);
+    let answer = vec!["DLMessageProcessMessage".into(), version.into()];
+    write_message(stream, answer).await?;
+    let request = read_message(stream).await?;
+    let request = request.as_array()?.get(1)?.as_dictionary()?;
+    let name = request.get("MessageName")?.as_string()?;
+    shared.state().log.push(format!("backup {name}"));
+    for order in plan.orders {
+        write_message(stream, order.into_array()?).await?;
+        let status = read_message(stream).await?;
+        let code = status.as_array()?.get(1)?.as_signed_integer()?;
+        shared.state().log.push(format!("backup status {code}"));
+    }
+    let total: usize = plan.files.iter().map(|(_, content)| content.len()).sum();
+    let upload = vec![
+        "DLMessageUploadFiles".into(),
+        Value::Array(Vec::new()),
+        Value::Real(80.0),
+        (total as u64).into(),
+    ];
+    write_message(stream, upload).await?;
+    let last = plan.files.len();
+    for (number, (path, content)) in plan.files.iter().enumerate() {
+        for text in ["/var/somewhere", path] {
+            stream.write_u32(text.len() as u32).await.ok()?;
+            stream.write_all(text.as_bytes()).await.ok()?;
+        }
+        for part in content.chunks(64 * 1024) {
+            stream.write_u32(part.len() as u32 + 1).await.ok()?;
+            stream.write_u8(0x0c).await.ok()?;
+            if plan.cut && number + 1 == last {
+                stream.write_all(&part[..part.len() / 2]).await.ok()?;
+                return None;
+            }
+            stream.write_all(part).await.ok()?;
+        }
+        stream.write_u32(1).await.ok()?;
+        stream.write_u8(0).await.ok()?;
+    }
+    stream.write_u32(0).await.ok()?;
+    read_message(stream).await?;
+    if plan.hang {
+        std::future::pending::<()>().await;
+    }
+    let (code, text) = plan.error.unwrap_or((0, ""));
+    let end = dict([
+        ("MessageName", "Response".into()),
+        ("ErrorCode", Value::Integer(code.into())),
+        ("ErrorDescription", text.into()),
+    ]);
+    write_message(stream, vec!["DLMessageProcessMessage".into(), end.into()]).await?;
+    // The computer hangs up.
+    while read_message(stream).await.is_some() {}
+    Some(())
 }
 
 async fn list_apps(mut stream: UnixStream) {

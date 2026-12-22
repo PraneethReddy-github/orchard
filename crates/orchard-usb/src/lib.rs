@@ -1,9 +1,12 @@
 //! Reaches real devices through the system's usbmuxd.
 
 mod apps;
+mod backup;
 mod media;
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +18,7 @@ use idevice::provider::{IdeviceProvider, UsbmuxdProvider};
 use idevice::usbmuxd::errors::UsbmuxdError;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice, UsbmuxdListenEvent};
 use idevice::{IdeviceError, IdeviceService};
+use orchard_core::backup::BackupError;
 use orchard_core::device::{
     Battery, BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, SharingApp, Trust,
     mask,
@@ -226,6 +230,30 @@ impl DeviceBus for UsbBus {
 
     async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError> {
         Ok(Box::new(self.open_documents(udid, app).await?))
+    }
+
+    async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError> {
+        self.will_encrypt(udid).await
+    }
+
+    async fn protect_backups(
+        &self,
+        udid: &str,
+        password: &str,
+        on: bool,
+        scratch: &Path,
+    ) -> Result<(), BackupError> {
+        UsbBus::protect_backups(self, udid, password, on, scratch).await
+    }
+
+    async fn back_up(
+        &self,
+        udid: &str,
+        into: &Path,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError> {
+        self.receive_backup(udid, into, progress, stop).await
     }
 }
 

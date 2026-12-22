@@ -14,7 +14,7 @@ use futures::StreamExt;
 use ksni::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use orchard_core::product;
-use orchard_core::protocol::{ExchangeState, Snapshot};
+use orchard_core::protocol::{BackupWork, ExchangeState, Snapshot};
 use orchard_core::store::{JobState, JobSummary, Settings, WaitFor};
 use orchard_core::usage::Space;
 use tokio::sync::{mpsc, watch};
@@ -56,6 +56,7 @@ enum Page {
     Last,
     Clipboard,
     Phones,
+    Storage,
 }
 
 pub struct Desktop {
@@ -127,6 +128,7 @@ fn open_window(page: Page) {
             Page::Last => {}
             Page::Clipboard => drop(command.args(["--page", "clipboard"])),
             Page::Phones => drop(command.args(["--page", "phones"])),
+            Page::Storage => drop(command.args(["--page", "storage"])),
         }
         command
             .stdin(Stdio::null())
@@ -342,6 +344,8 @@ enum Subject {
     Exchange(String),
     /// A device or the drive of an archive.
     Space(String),
+    /// When a task for the backups of a device ended.
+    Backup(String, i64),
 }
 
 /// What a job in this state is worth telling.
@@ -432,6 +436,32 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
         };
         found.push((Subject::Exchange(exchange.id.clone()), notice));
     }
+    found.extend(now.backups.ended.iter().filter_map(|(udid, end)| {
+        let device = plain(&end.device);
+        let (title, body) = match (end.work, &end.problem) {
+            (BackupWork::Make, None) => ("Backup complete", format!("{device} is backed up.")),
+            (BackupWork::Make, Some(problem)) => (
+                "A backup did not finish",
+                format!(
+                    "{device}: {} Earlier backups are unchanged.",
+                    plain(problem)
+                ),
+            ),
+            (BackupWork::Check, Some(problem)) => (
+                "A backup check found a problem",
+                format!("{device}: {}", plain(problem)),
+            ),
+            _ => return None,
+        };
+        let notice = Notice {
+            title,
+            body,
+            important: end.problem.is_some(),
+            waits: false,
+            page: Page::Storage,
+        };
+        Some((Subject::Backup(udid.clone(), end.at), notice))
+    }));
     let low = |id: &str, title, space: Space, name: String| {
         let free = space.free as f64 / 1e9;
         let notice = Notice {
@@ -482,7 +512,8 @@ fn news(before: &Snapshot, after: &Snapshot) -> Vec<(Subject, Notice)> {
         Subject::Exchange(id) => {
             notice.waits || before.wireless.exchanges.iter().any(|e| e.id == *id)
         }
-        Subject::Request(_) | Subject::Space(_) => true,
+        // These are only known since the service started.
+        Subject::Request(_) | Subject::Space(_) | Subject::Backup(..) => true,
     };
     let is_told = |subject: &Subject, notice: &Notice| {
         old.iter()
@@ -961,8 +992,8 @@ fn quoted(path: &str) -> String {
 mod tests {
     use orchard_core::explore::ExplorerState;
     use orchard_core::protocol::{
-        Bus, ClipboardState, DesktopState, DriveSpace, Exchanged, ExportState, Imports,
-        PhoneRequest, Upkeep, Wireless,
+        BackupEnd, BackupsState, Bus, ClipboardState, DesktopState, DriveSpace, Exchanged,
+        ExportState, Imports, PhoneRequest, Upkeep, Wireless,
     };
 
     use super::*;
@@ -982,6 +1013,7 @@ mod tests {
             export: ExportState::default(),
             drives: Vec::new(),
             explorer: ExplorerState::default(),
+            backups: BackupsState::default(),
         }
     }
 
@@ -1033,6 +1065,38 @@ mod tests {
             titles(&device, &[job(1, JobState::Incomplete, None)]).len(),
             1
         );
+    }
+
+    #[test]
+    fn the_end_of_a_backup_is_told() {
+        let state = |work, at, problem: Option<&str>| {
+            let mut state = empty();
+            let end = BackupEnd {
+                work,
+                at,
+                device: "Mara’s <b>iPhone".into(),
+                problem: problem.map(str::to_owned),
+            };
+            state.backups.ended.insert("d".into(), end);
+            state
+        };
+        let told = |before: &Snapshot, after: &Snapshot| -> Vec<Notice> {
+            news(before, after).into_iter().map(|(_, n)| n).collect()
+        };
+        let done = state(BackupWork::Make, 1, None);
+        let [notice] = told(&empty(), &done).try_into().unwrap();
+        assert_eq!((notice.title, notice.important), ("Backup complete", false));
+        assert!(!notice.body.contains('<'));
+        assert!(told(&done, &done).is_empty());
+        // The next one, on another day.
+        assert_eq!(told(&done, &state(BackupWork::Make, 2, None)).len(), 1);
+        let failed = state(BackupWork::Make, 3, Some("It went away."));
+        assert!(told(&done, &failed)[0].important);
+        let damaged = state(BackupWork::Check, 4, Some("One file is damaged."));
+        assert_eq!(told(&done, &damaged).len(), 1);
+        for quiet in [BackupWork::Check, BackupWork::Remove, BackupWork::Protect] {
+            assert!(told(&done, &state(quiet, 5, None)).is_empty());
+        }
     }
 
     #[test]

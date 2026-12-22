@@ -36,7 +36,7 @@ export function App() {
   const [photos, setPhotos] = useState(firstPhotos)
   const [chosen, setChosen] = useState<string>()
   useWantedPage((wanted) => {
-    if (wanted === 'clipboard' || wanted === 'phones') setPage(wanted)
+    if (wanted === 'clipboard' || wanted === 'phones' || wanted === 'storage') setPage(wanted)
   })
   const sending = useSending()
   const { settings, error, save } = useSettings(service.state === 'connected')
@@ -183,7 +183,13 @@ export function App() {
         ) : page === 'clipboard' ? (
           <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
         ) : page === 'storage' ? (
-          <StoragePage snapshot={snapshot} onBrowse={browse} />
+          <StoragePage
+            snapshot={snapshot}
+            settings={settings}
+            saveError={error}
+            onSave={save}
+            onBrowse={browse}
+          />
         ) : page === 'files' ? (
           <FilesPage snapshot={snapshot} spots={spots} onMove={setSpots} />
         ) : page === 'phones' ? (

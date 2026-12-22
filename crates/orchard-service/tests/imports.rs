@@ -14,6 +14,7 @@ use orchard_core::protocol::{
     Reply, Request, Snapshot, Started, What,
 };
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
+use orchard_service::backups::Backups;
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
@@ -88,6 +89,13 @@ impl Service {
             gallery,
             pasteboard,
             keeper,
+            backups: Backups::new(
+                hub.clone(),
+                bus.clone(),
+                store.clone(),
+                dir.join("backup-scratch"),
+            )
+            .unwrap(),
             exporter,
             explorer,
             exchange,
@@ -194,6 +202,7 @@ impl Files {
                 free_bytes: Reading::Unsupported,
             },
             answers: vec![Trust::Trusted],
+            backup: None,
             delay_ms: 0,
             media: Some(self.phone()),
             apps: None,

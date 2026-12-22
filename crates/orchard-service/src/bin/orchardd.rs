@@ -7,6 +7,7 @@ use clap::Parser;
 use orchard_core::device::DeviceBus;
 use orchard_core::paths::Paths;
 use orchard_core::store::Store;
+use orchard_service::backups::Backups;
 use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
@@ -21,6 +22,8 @@ use orchard_service::space::Drives;
 use orchard_service::wireless::Wireless;
 use orchard_usb::UsbBus;
 use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 /// Background service that owns devices, jobs and saved state.
 #[derive(Parser)]
@@ -35,17 +38,25 @@ struct Options {
 /// Longest wait for copies to stop at a safe point.
 const FAREWELL: Duration = Duration::from_secs(10);
 
+/// The device library prints whole messages at its lower levels, and some hold passwords for
+/// backups or pairing keys. No setting may turn that on.
+fn may_log(target: &str, level: tracing::Level) -> bool {
+    level <= tracing::Level::INFO || target.split("::").next() != Some("idevice")
+}
+
 fn main() -> anyhow::Result<()> {
     let options = Options::parse();
-    tracing_subscriber::fmt()
+    // Library internals may print device identifiers, so only Orchard logs by default.
+    let wanted = tracing_subscriber::EnvFilter::try_from_env("ORCHARD_LOG").unwrap_or_else(|_| {
+        "off,orchard_core=info,orchard_usb=info,orchard_service=info,orchard_gateway=info,orchardd=info".into()
+    });
+    let lines = tracing_subscriber::fmt::layer()
         .json()
         .with_writer(std::io::stderr)
-        // Library internals may print device identifiers, so only Orchard logs by default.
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("ORCHARD_LOG").unwrap_or_else(|_| {
-                "off,orchard_core=info,orchard_usb=info,orchard_service=info,orchard_gateway=info,orchardd=info".into()
-            }),
-        )
+        .with_filter(filter_fn(|about| may_log(about.target(), *about.level())));
+    tracing_subscriber::registry()
+        .with(wanted)
+        .with(lines)
         .init();
 
     let paths = Paths::from_env()?;
@@ -80,6 +91,12 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let keeper = Keeper::new(hub.clone(), store.clone())?;
     let exporter = Exporter::new(hub.clone(), store.clone());
+    let backups = Backups::new(
+        hub.clone(),
+        bus.clone(),
+        store.clone(),
+        paths.scratch().join("backup"),
+    )?;
     let explorer = Explorer::new(
         hub.clone(),
         bus,
@@ -103,6 +120,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         tailscale.into(),
     );
     let app = App {
+        backups: backups.clone(),
         drives: drives.clone(),
         hub: hub.clone(),
         importer: importer.clone(),
@@ -130,6 +148,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = pasteboard.clone().run() => {}
         () = wireless.run() => {}
         () = drives.run() => {}
+        () = backups.clone().run() => {}
         () = explorer.clone().run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
@@ -138,6 +157,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     tracing::info!("service stopping");
     importer.stop();
     keeper.stop_all();
+    backups.stop();
     exporter.stop_and_wait();
     explorer.stop();
     std::fs::remove_file(paths.socket())?;
@@ -152,4 +172,18 @@ fn select_bus(options: &Options) -> anyhow::Result<(Arc<dyn DeviceBus>, bool)> {
     }
     let _ = options;
     Ok((Arc::new(UsbBus::from_env()?), false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_log;
+    use tracing::Level;
+
+    #[test]
+    fn messages_to_a_device_are_never_logged() {
+        assert!(!may_log("idevice", Level::DEBUG));
+        assert!(!may_log("idevice::mobilebackup2", Level::TRACE));
+        assert!(may_log("idevice", Level::WARN));
+        assert!(may_log("orchard_usb::media", Level::DEBUG));
+    }
 }

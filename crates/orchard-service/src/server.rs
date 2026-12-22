@@ -20,6 +20,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 
+use crate::backups::Backups;
 use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
 use crate::exchange::Exchange;
@@ -41,6 +42,7 @@ const IDLE: Duration = Duration::from_secs(60);
 /// Everything a request can reach.
 #[derive(Clone)]
 pub struct App {
+    pub backups: Arc<Backups>,
     pub hub: Arc<Hub>,
     pub drives: Arc<Drives>,
     pub importer: Arc<Importer>,
@@ -315,6 +317,27 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         } => gallery
             .assets(&filter, offset, limit)
             .map(|(revision, assets)| Reply::Assets { revision, assets }),
+        Request::ChooseBackupFolder { path } => app.backups.choose(&path).map(|()| Reply::Done),
+        Request::StartBackup { udid, confirmed } => {
+            app.backups.start(&udid, confirmed).map(|()| Reply::Done)
+        }
+        Request::StopBackup => {
+            app.backups.stop();
+            Ok(Reply::Done)
+        }
+        Request::CheckBackup { udid, id } => app.backups.check(&udid, &id).map(|()| Reply::Done),
+        Request::RemoveBackup { udid, id } => app.backups.remove(&udid, &id).map(|()| Reply::Done),
+        Request::CompareBackups { udid, old, new } => app
+            .backups
+            .compare(&udid, &old, &new)
+            .map(Reply::BackupDifference),
+        Request::BackupEncryption { udid } => {
+            app.backups.is_encrypted(&udid).map(Reply::BackupEncryption)
+        }
+        Request::ProtectBackups { udid, password, on } => app
+            .backups
+            .protect(&udid, password.0, on)
+            .map(|()| Reply::Done),
         Request::Usage => app.drives.report().map(Reply::Usage),
         Request::SendFiles { phone, paths } => app
             .exchange

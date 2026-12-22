@@ -103,6 +103,7 @@ impl Fixture {
             answers: Vec::new(),
             delay_ms: 0,
             media: Some(root.join("phone")),
+            backup: None,
             apps: Some(root.join("apps")),
             chunk_delay_ms,
         });

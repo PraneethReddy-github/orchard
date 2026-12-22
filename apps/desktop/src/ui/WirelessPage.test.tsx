@@ -43,6 +43,7 @@ const settings: Settings = {
   clipboard: { history: false, persist: false, days: 7, items: 200 },
   desktop: { tray: true, notifications: true, shortcuts: false, start_with_session: false },
   wireless: { on: true, route: { kind: 'tailscale' }, port: 8473, folder: null },
+  backups: { keep: null, every_days: null },
 }
 const clipboard: ClipboardState = {
   access: { state: 'full' },

@@ -114,7 +114,9 @@ export class App {
       Object.fromEntries(
         Object.entries(d).map(([key, value]) => [
           key,
-          ["media", "apps"].includes(key) ? join(this.home, value) : value,
+          ["media", "apps", "backup"].includes(key)
+            ? join(this.home, value)
+            : value,
         ]),
       ),
     );

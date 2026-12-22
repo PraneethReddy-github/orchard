@@ -1,9 +1,13 @@
 //! Devices as Orchard understands them, independent of how they are reached.
 
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::backup::BackupError;
 use crate::source::{Folder, Source, SourceError};
 
 /// A reading that may legitimately be absent. Never collapse this to zero.
@@ -118,6 +122,27 @@ pub trait DeviceBus: Send + Sync {
     async fn apps(&self, udid: &str) -> Result<Vec<SharingApp>, SourceError>;
     /// Opens the documents of one of them. Blocks like `open_media`.
     async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError>;
+    /// Whether the device encrypts its backups. It keeps the password itself.
+    async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError>;
+    /// Turns the encryption of all backups of the device on or off with a password. `scratch`
+    /// is an empty folder.
+    async fn protect_backups(
+        &self,
+        udid: &str,
+        password: &str,
+        on: bool,
+        scratch: &Path,
+    ) -> Result<(), BackupError>;
+    /// Lets the device write a backup into a folder, which can hold an earlier one. Existing
+    /// files are replaced and never written into. Blocks while it writes, so run it on a
+    /// blocking thread. `progress` gets the bytes so far and the share that is done.
+    async fn back_up(
+        &self,
+        udid: &str,
+        into: &Path,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

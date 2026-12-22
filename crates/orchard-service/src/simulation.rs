@@ -2,10 +2,12 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use orchard_core::backup::BackupError;
 use orchard_core::device::{
     BusEvent, DeviceBus, DeviceError, Facts, Link, Report, SharingApp, Trust,
 };
@@ -28,6 +30,9 @@ pub struct Device {
     /// Folder that stands in for the device's media.
     #[serde(default)]
     pub media: Option<PathBuf>,
+    /// Folder that stands in for the backup the device would send.
+    #[serde(default)]
+    pub backup: Option<PathBuf>,
     /// Folder with one folder for each app that shares its documents.
     #[serde(default)]
     pub apps: Option<PathBuf>,
@@ -247,6 +252,89 @@ impl DeviceBus for SimulatedBus {
             computer: Computer::default(),
             media: self.media(udid, folder),
         }))
+    }
+
+    async fn encrypts_backups(&self, udid: &str) -> Result<bool, SourceError> {
+        let folder = self.folder(udid, |device| device.backup.clone())?;
+        let list = std::fs::read_to_string(folder.join("Manifest.plist")).unwrap_or_default();
+        Ok(list.contains("<true/>"))
+    }
+
+    async fn protect_backups(
+        &self,
+        udid: &str,
+        password: &str,
+        on: bool,
+        _scratch: &Path,
+    ) -> Result<(), BackupError> {
+        let folder = self
+            .folder(udid, |device| device.backup.clone())
+            .map_err(|_| BackupError::Gone)?;
+        // The password of a simulated device is always this one.
+        if !on && password != "secret" {
+            return Err(BackupError::Refused("the password may be wrong".into()));
+        }
+        let list =
+            format!("<plist version=\"1.0\"><dict><key>IsEncrypted</key><{on}/></dict></plist>");
+        Ok(std::fs::write(folder.join("Manifest.plist"), list)?)
+    }
+
+    /// Sends what differs from the files that are there, and then says that it is finished.
+    async fn back_up(
+        &self,
+        udid: &str,
+        into: &Path,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError> {
+        let refused = |_| BackupError::Refused("it makes no backups".into());
+        let folder = self
+            .folder(udid, |device| device.backup.clone())
+            .map_err(refused)?;
+        let media = self.media(udid, folder.clone());
+        let home = into.join(udid);
+        let mut waiting = vec![PathBuf::new()];
+        let mut files = Vec::new();
+        while let Some(inside) = waiting.pop() {
+            std::fs::create_dir_all(home.join(&inside))?;
+            for entry in std::fs::read_dir(folder.join(&inside))? {
+                let entry = entry?;
+                let path = inside.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    waiting.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let (count, mut bytes) = (files.len(), 0);
+        for (number, path) in files.into_iter().enumerate() {
+            let delay = media.check().map_err(|_| BackupError::Gone)?;
+            if stop.load(Ordering::Relaxed) {
+                return Err(BackupError::Stopped);
+            }
+            let content = std::fs::read(folder.join(&path))?;
+            let to = home.join(&path);
+            if std::fs::read(&to).ok().as_ref() != Some(&content) {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                media.check().map_err(|_| BackupError::Gone)?;
+                let _ = std::fs::remove_file(&to);
+                std::fs::write(to, &content)?;
+                bytes += content.len() as u64;
+            }
+            #[expect(clippy::cast_precision_loss, reason = "only a share for the screen")]
+            let share = (number + 1) as f64 / count as f64;
+            progress(bytes, Some(share));
+        }
+        let status = format!(
+            "<plist version=\"1.0\"><dict><key>SnapshotState</key><string>finished</string>\
+             <key>UUID</key><string>{}</string></dict></plist>",
+            uuid::Uuid::new_v4()
+        );
+        let to = home.join("Status.plist");
+        let _ = std::fs::remove_file(&to);
+        Ok(std::fs::write(to, status)?)
     }
 }
 

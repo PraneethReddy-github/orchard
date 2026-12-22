@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use orchard_core::archive::PRIVATE;
+use orchard_core::backup::MARKER;
 use orchard_core::copy::numbered;
 use orchard_core::device::DeviceBus;
 use orchard_core::explore::{
@@ -496,9 +497,11 @@ impl Explorer {
             let mut found = None;
             let mut look = || {
                 walk(&mut Computer::default(), inner, &mut |path, _| {
-                    if path.rsplit('/').next() == Some(PRIVATE) {
-                        found =
-                            Some("There is an archive in this folder. Orchard leaves it alone.");
+                    let name = path.rsplit('/').next();
+                    if name == Some(PRIVATE) || name == Some(MARKER) {
+                        found = Some(
+                            "There is an archive or a backup in this folder. Orchard leaves it alone.",
+                        );
                     } else if Instant::now() > until {
                         found = Some(
                             "This folder is too large to look for archives in it. Use your file manager.",
@@ -523,10 +526,11 @@ impl Explorer {
 
     /// Why nothing in this real path may be changed.
     fn protected(&self, real: &Path) -> Option<&'static str> {
-        let private = |at: &Path| at.join(PRIVATE).symlink_metadata().is_ok();
+        let holds = |at: &Path, name| at.join(name).symlink_metadata().is_ok();
+        let private = |at: &Path| holds(at, PRIVATE) || holds(at, MARKER);
         if real.ancestors().any(private) {
             return Some(
-                "This is an archive or a copy of one. Changes here would break its records.",
+                "This is an archive, a copy of one or a folder with backups. Changes here would break its records.",
             );
         }
         let mounts = std::fs::read_to_string(&self.tools.mountinfo).unwrap_or_default();

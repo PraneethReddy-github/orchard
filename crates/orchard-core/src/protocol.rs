@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::backup::{Backup, BackupDifference};
 use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
 use crate::convert::Quality;
@@ -45,6 +46,42 @@ pub enum Request {
     },
     /// Looks for common reasons why devices or imports do not work.
     Diagnose,
+    /// Keeps backups in this folder from now on, or in a new one inside if it holds other things.
+    ChooseBackupFolder {
+        path: String,
+    },
+    StartBackup {
+        udid: String,
+        /// Go on although the drive may be too small.
+        confirmed: bool,
+    },
+    /// Ends whatever is being done with backups.
+    StopBackup,
+    /// Reads every file of a backup again.
+    CheckBackup {
+        udid: String,
+        id: String,
+    },
+    RemoveBackup {
+        udid: String,
+        id: String,
+    },
+    CompareBackups {
+        udid: String,
+        old: String,
+        new: String,
+    },
+    /// Whether the device encrypts its backups.
+    BackupEncryption {
+        udid: String,
+    },
+    /// Sets a password for all backups of the device, or removes it with the present one.
+    ProtectBackups {
+        udid: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        password: Hidden,
+        on: bool,
+    },
     /// Reads the device's media list again.
     Scan {
         udid: String,
@@ -438,6 +475,8 @@ pub enum Reply {
     Import(Started),
     Failures(Vec<Failed>),
     Diagnosis(Vec<Check>),
+    BackupDifference(BackupDifference),
+    BackupEncryption(bool),
     Outline(Outline),
     Assets {
         revision: u64,
@@ -587,6 +626,75 @@ pub struct Snapshot {
     /// Drives of archives that are connected.
     pub drives: Vec<DriveSpace>,
     pub explorer: ExplorerState,
+    pub backups: BackupsState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupsState {
+    pub folder: Option<BackupFolder>,
+    /// Of all devices, newest first. What was there last if the folder cannot be read now.
+    pub made: Vec<Backup>,
+    pub task: Option<BackupTask>,
+    /// How the last task of each device ended since the service started.
+    pub ended: BTreeMap<String, BackupEnd>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupFolder {
+    pub path: String,
+    pub free: u64,
+    /// Why it cannot be used now.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum BackupWork {
+    Make,
+    Check,
+    Remove,
+    Protect,
+    Unprotect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupTask {
+    pub udid: String,
+    pub work: BackupWork,
+    /// The backup that is checked.
+    pub backup: Option<String>,
+    pub step: BackupStep,
+    pub bytes: u64,
+    /// Absent while nobody can tell.
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum BackupStep {
+    Preparing,
+    /// The device has sent nothing yet, and may ask for its passcode.
+    Waiting,
+    Receiving,
+    /// Reads what arrived.
+    Checking,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupEnd {
+    pub work: BackupWork,
+    /// Unix milliseconds.
+    pub at: i64,
+    /// The name of the device.
+    pub device: String,
+    /// Why it did not work. Stopping it is no problem.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

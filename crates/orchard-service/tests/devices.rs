@@ -7,6 +7,7 @@ use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
+use orchard_service::backups::Backups;
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
@@ -97,6 +98,13 @@ impl Fixture {
             gallery,
             pasteboard,
             keeper,
+            backups: Backups::new(
+                hub.clone(),
+                bus.clone(),
+                store.clone(),
+                dir.path().join("backup-scratch"),
+            )
+            .unwrap(),
             exporter,
             explorer,
             exchange,
@@ -164,6 +172,7 @@ fn device(udid: &str, name: &str, trust: Trust) -> Device {
         answers: Vec::new(),
         delay_ms: 0,
         media: None,
+        backup: None,
         chunk_delay_ms: 0,
         apps: None,
     }

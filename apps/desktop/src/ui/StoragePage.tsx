@@ -8,12 +8,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { ArchiveRecord } from '../bindings/ArchiveRecord'
 import type { CheckResult } from '../bindings/CheckResult'
 import type { Displaced } from '../bindings/Displaced'
-import type { Failure } from '../bindings/Failure'
 import type { Filter } from '../bindings/Filter'
 import type { FolderState } from '../bindings/FolderState'
 import type { PlanSummary } from '../bindings/PlanSummary'
 import type { ReplicaRecord } from '../bindings/ReplicaRecord'
-import type { Request } from '../bindings/Request'
 import type { Snapshot } from '../bindings/Snapshot'
 import type { SyncResult } from '../bindings/SyncResult'
 import type { Task } from '../bindings/Task'
@@ -21,14 +19,32 @@ import type { UpkeepItem } from '../bindings/UpkeepItem'
 import { bytes, count, moment } from '../format'
 import { t } from '../messages'
 import { call, chooseFolder, failureText } from '../service'
+import type { SettingsState } from '../settings'
+import { Backups } from './Backups'
+import { Problem } from './Problem'
 import { Usage } from './Usage'
+import { useRequests } from './useRequests'
 
 const PAGE = 200
 const idle: FolderState = { task: null, checked: null, synced: null, plan: null, problem: null }
 
 /** Every archive beside its second copy, with what is known about both. */
-export function StoragePage(props: { snapshot: Snapshot; onBrowse: (filter: Filter) => void }) {
+export function StoragePage(props: {
+  snapshot: Snapshot
+  settings: SettingsState['settings']
+  saveError: SettingsState['error']
+  onSave: SettingsState['save']
+  onBrowse: (filter: Filter) => void
+}) {
   const { snapshot, onBrowse } = props
+  const backups = (
+    <Backups
+      snapshot={snapshot}
+      settings={props.settings}
+      saveError={props.saveError}
+      onSave={props.onSave}
+    />
+  )
   const { imports, upkeep } = snapshot
   const [error, setError] = useState<string>()
 
@@ -56,6 +72,7 @@ export function StoragePage(props: { snapshot: Snapshot; onBrowse: (filter: Filt
         <button className="primary" onClick={() => void addArchive()}>
           {t('import.folder')}
         </button>
+        {backups}
         {/* A phone can be looked at before anything is saved. */}
         <Usage revision={imports.catalog} drives={snapshot.drives} onBrowse={onBrowse} />
       </div>
@@ -73,6 +90,7 @@ export function StoragePage(props: { snapshot: Snapshot; onBrowse: (filter: Filt
           states={upkeep.folders}
         />
       ))}
+      {backups}
       <Usage revision={imports.catalog} drives={snapshot.drives} onBrowse={onBrowse} />
     </div>
   )
@@ -125,37 +143,6 @@ function FolderHead({ id, path, kind }: { id: string; path: string; kind: string
         {path}
       </p>
     </div>
-  )
-}
-
-/** Runs requests one at a time and keeps the reason of a failure. */
-function useRequests() {
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<Failure>()
-  async function send(request: Request): Promise<boolean> {
-    setBusy(true)
-    setFailure(undefined)
-    try {
-      await call(request)
-      return true
-    } catch (reason) {
-      const code = (reason as Partial<Failure> | null)?.code ?? 'internal'
-      setFailure({ code, message: failureText(reason) })
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
-  return { busy, failure, setFailure, send }
-}
-
-function Problem({ text }: { text: string | null | undefined }) {
-  if (!text) return null
-  return (
-    <p role="alert" className="caution">
-      <WarningIcon aria-hidden />
-      {text}
-    </p>
   )
 }
 

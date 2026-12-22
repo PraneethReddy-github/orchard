@@ -415,6 +415,7 @@ main {
 }
 
 input[type='search'],
+input[type='password'],
 .export input[type='text'],
 .pane input[type='text'],
 select {
@@ -992,6 +993,73 @@ main .years button {
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.08em;
+}
+
+/* Backups share the grid of archives, with one column for each device. */
+.backups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  justify-items: start;
+  width: min(100%, 72rem);
+  padding: 2rem 0;
+  border-top: 1px solid var(--line);
+  text-align: start;
+}
+
+.backups > .quiet {
+  max-width: 42rem;
+}
+
+.backups > .rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  align-items: end;
+}
+
+.backups > .pair {
+  width: 100%;
+  padding-bottom: 0;
+}
+
+.backups > .rules label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.backups .made {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backups .made > li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.backups .made .actions .inline + .inline {
+  margin-left: 0.75rem;
+}
+
+.backups .inline {
+  margin-left: 0;
+  padding: 0;
+}
+
+.secret-fields {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.secret-fields label {
+  display: grid;
+  gap: 0.25rem;
 }
 
 /* An archive stands left of its copies, so what flows where needs no arrow. */

@@ -1,6 +1,7 @@
 //! Domain types, storage and the local protocol shared by every Orchard process.
 
 pub mod archive;
+pub mod backup;
 pub mod catalog;
 pub mod clips;
 pub mod convert;
