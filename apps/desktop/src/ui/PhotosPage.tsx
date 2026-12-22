@@ -11,6 +11,7 @@ import { everything, idOf, useGallery } from '../gallery'
 import { t } from '../messages'
 import { call, failureText } from '../service'
 import { AssetDetails } from './AssetDetails'
+import { ExportDialog } from './Export'
 import { PhotoGrid, placeOf } from './PhotoGrid'
 import { Viewer } from './Viewer'
 
@@ -293,6 +294,7 @@ function SelectionActions(props: {
 }) {
   const { snapshot, assets } = props
   const [busy, setBusy] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [message, setMessage] = useState<string>()
   const archive = snapshot.imports.archives[0]
   const wanted = assets.filter((a) => placeOf(a) === 'unsaved')
@@ -350,8 +352,27 @@ function SelectionActions(props: {
           </button>
         )}
         {assets.length === 1 && <button onClick={props.onView}>{t('photos.open')}</button>}
+        {assets.some((a) => a.saved > 0) && (
+          <button
+            disabled={snapshot.export.task !== null}
+            onClick={() => {
+              setExporting(true)
+            }}
+          >
+            {t('photos.export')}
+          </button>
+        )}
         <button onClick={props.onClear}>{t('photos.clear')}</button>
       </div>
+      {exporting && (
+        <ExportDialog
+          assets={assets}
+          folder={snapshot.export.folder}
+          onClose={() => {
+            setExporting(false)
+          }}
+        />
+      )}
     </div>
   )
 }

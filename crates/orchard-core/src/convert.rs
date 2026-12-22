@@ -16,12 +16,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process_group, prlimit};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::copy::{CopyError, hash_in, hex, numbered};
 use crate::exif::{self, Exif, Keep};
-use crate::media::{Format, extension, format};
+use crate::media::{Format, extension, format, is_raw};
 use crate::organize::safe_name;
 use crate::output::{Output, OutputError, Partial};
 use crate::preview::{PreviewError, encode, picture};
@@ -35,7 +36,9 @@ const MAX_JPEG: u64 = 256 << 20;
 const MAX_CONTAINER: u64 = 64 << 20;
 const BUFFER: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
 pub enum Quality {
     Small,
     Balanced,
@@ -314,7 +317,14 @@ fn convert_with(
         return Err(ConvertError::Changed);
     }
     check_stop(stop)?;
-    if let Ok(modified) = meta.modified() {
+    let is_bare = matches!(
+        job.action,
+        Action::Copy {
+            metadata: Metadata::None
+        }
+    );
+    // The time of the file is a date, too.
+    if !is_bare && let Ok(modified) = meta.modified() {
         let _ = partial.file.try_clone()?.into_std().set_modified(modified);
     }
     partial.file.sync_all()?;
@@ -479,6 +489,18 @@ fn metadata_of(
                 notes.push(Note::HdrPictureReduced);
             }
             Ok(exif::find_date(&bytes))
+        }
+        // Almost every raw format is a TIFF file.
+        _ if is_raw(&source.to_string_lossy()) => {
+            let mut bytes = Vec::new();
+            File::open(source)?
+                .take(MAX_CONTAINER)
+                .read_to_end(&mut bytes)?;
+            let parsed = Exif::parse(&bytes, Keep::Date).filter(|e| e.date_original().is_some());
+            if parsed.is_none() {
+                notes.push(Note::MetadataUnreadable);
+            }
+            Ok(parsed)
         }
         _ => Ok(None),
     }
@@ -1340,10 +1362,42 @@ mod tests {
     }
 
     #[test]
+    fn raw_pictures_give_their_date_or_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("a.dng");
+        let mut notes = Vec::new();
+        std::fs::write(&raw, phone_exif(1)).unwrap();
+        let exif = metadata_of(&raw, "dng", &mut notes).unwrap().unwrap();
+        assert_eq!(exif.date_original().as_deref(), Some(DATE));
+        assert_eq!(notes, []);
+        // One folder that holds only the date, as some cameras write it.
+        let flat = [
+            &b"MM\0*\0\0\0\x08\0\x01\x90\x03\0\x02\0\0\0\x14\0\0\0\x1a\0\0\0\0"[..],
+            DATE.as_bytes(),
+            b"\0",
+        ]
+        .concat();
+        std::fs::write(&raw, flat).unwrap();
+        let exif = metadata_of(&raw, "dng", &mut notes).unwrap().unwrap();
+        assert_eq!(exif.date_original().as_deref(), Some(DATE));
+        assert_eq!(notes, []);
+        let undated = b"MM\0*\0\0\0\x08\0\0\0\0\0\0";
+        for bytes in [&b"something else"[..], undated] {
+            notes.clear();
+            std::fs::write(&raw, bytes).unwrap();
+            assert!(metadata_of(&raw, "dng", &mut notes).unwrap().is_none());
+            assert_eq!(notes, [Note::MetadataUnreadable]);
+        }
+    }
+
+    #[test]
     fn jpeg_copies_keep_the_picture_and_only_what_the_choice_allows() {
         let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let source = dir.path().join("a.jpg");
         let original = sideways(&source);
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let file = File::options().write(true).open(&source).unwrap();
+        file.set_modified(old).unwrap();
         let copy = |metadata| make(&source, out.path(), copy_action(metadata)).map(|r| r.path);
         assert_eq!(
             std::fs::read(copy(Metadata::Keep).unwrap()).unwrap(),
@@ -1396,6 +1450,13 @@ mod tests {
         let exif = exif_of(&none, Keep::Camera).unwrap();
         assert_eq!((exif.orientation(), exif.date_original()), (Some(6), None));
         assert_eq!(corner(&none).0, 400);
+        // The time of the file would give the date away.
+        let age = std::fs::metadata(&none)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed();
+        assert!(age.is_ok_and(|age| age < Duration::from_secs(3600)));
         // A picture that stands upright needs no EXIF at all.
         std::fs::write(&source, phone_jpeg(40, 20, 1, &phone_exif(1))).unwrap();
         let upright = make(&source, out.path(), copy_action(Metadata::None))

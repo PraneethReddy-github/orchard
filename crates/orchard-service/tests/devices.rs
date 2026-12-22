@@ -9,6 +9,7 @@ use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
+use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -69,6 +70,7 @@ impl Fixture {
         let pasteboard =
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
+        let exporter = Exporter::new(hub.clone(), store.clone());
         let received = dir.path().join("received");
         let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
         let app = App {
@@ -77,6 +79,7 @@ impl Fixture {
             gallery,
             pasteboard,
             keeper,
+            exporter,
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.path().join("autostart"),

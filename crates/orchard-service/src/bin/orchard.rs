@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use orchard_core::catalog::Filter;
 use orchard_core::clips::{Clip, ClipKind, Hidden};
+use orchard_core::convert::Quality;
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{
-    Bus, Check, ConnectedDevice, Finding, Phone, Reply, Request, Snapshot, Started, Wireless,
-    WirelessState,
+    Bus, Check, ConnectedDevice, ExportFrom, ExportItem, ExportState, ExportWhat, Exported,
+    Finding, Phone, Reply, Request, Snapshot, Started, Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
@@ -33,6 +35,18 @@ struct Options {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ExportAs {
+    /// Unchanged files, sorted into folders.
+    Originals,
+    Jpeg,
+    Mp4,
+    /// JPEG, MOV and MP4 without their location.
+    NoLocation,
+    /// JPEG, MOV and MP4 without date, location and camera.
+    NoDetails,
 }
 
 #[derive(Subcommand)]
@@ -98,6 +112,24 @@ enum Command {
     Copy { entry: i64 },
     /// Stop looking at the clipboard: `on`, `off` or a number of minutes.
     Private { state: PrivateFor },
+    /// Make copies of saved photos and videos in another folder. Originals stay as they are.
+    Export {
+        folder: PathBuf,
+        #[arg(long = "as", value_enum, default_value_t = ExportAs::Originals)]
+        kind: ExportAs,
+        /// Only items whose name or folder contains this text.
+        #[arg(long)]
+        find: Option<String>,
+        /// Folders and name of originals, such as `{year}/{month}/{name}`.
+        #[arg(long, default_value = "{year}/{month}/{name}")]
+        template: String,
+        /// Longest side of JPEG and MP4, in pixels.
+        #[arg(long)]
+        side: Option<u32>,
+        /// Copy originals. Without it, their names are only shown.
+        #[arg(long)]
+        apply: bool,
+    },
     /// List the phones that may connect, and what was sent and received.
     Phones,
     /// Offer files to a phone. It fetches them with its shortcut.
@@ -302,6 +334,78 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 for clip in &clips {
                     println!("{}  {}", clip.id, clip_text(clip));
                 }
+            }
+        }
+        Command::Export {
+            folder,
+            kind,
+            find,
+            template,
+            side,
+            apply,
+        } => {
+            let what = match kind {
+                ExportAs::Originals => ExportWhat::Originals {
+                    template,
+                    utc: false,
+                },
+                ExportAs::Jpeg => ExportWhat::Jpeg { longest_side: side },
+                ExportAs::Mp4 => ExportWhat::Mp4 {
+                    quality: Quality::Balanced,
+                    longest_side: side,
+                },
+                ExportAs::NoLocation => ExportWhat::WithoutLocation,
+                ExportAs::NoDetails => ExportWhat::WithoutMetadata,
+            };
+            let output = std::path::absolute(folder)?;
+            let output = output
+                .to_str()
+                .context("the folder's name is not valid text")?;
+            let filter = Filter {
+                text: find.unwrap_or_default(),
+                ..Filter::default()
+            };
+            client
+                .call(Request::Export {
+                    from: ExportFrom::Saved { filter },
+                    output: output.into(),
+                    what,
+                })
+                .await?;
+            let mut state = settled_export(&mut client).await?;
+            if let Some(plan) = state.plan
+                && apply
+            {
+                client
+                    .call(Request::ApplyExport { plan: plan.number })
+                    .await?;
+                state = settled_export(&mut client).await?;
+            }
+            let mut items = Vec::new();
+            loop {
+                let request = Request::ExportItems {
+                    offset: items.len(),
+                    limit: 500,
+                };
+                let Reply::ExportItems { items: next, more } = client.call(request).await? else {
+                    anyhow::bail!(UNEXPECTED);
+                };
+                items.extend(next);
+                if !more {
+                    break;
+                }
+            }
+            if json {
+                print_json(&serde_json::json!({ "state": state, "items": items }))?;
+            } else {
+                print!("{}", export_text(&state, &items));
+            }
+            let is_whole = state.problem.is_none()
+                && items
+                    .iter()
+                    .all(|i| !matches!(i.outcome, Exported::Failed | Exported::NotReached));
+            if !is_whole {
+                return Ok(ExitCode::from(2));
             }
         }
         Command::Phones => {
@@ -787,6 +891,37 @@ fn show_report(report: &replica::Report, json: bool) -> anyhow::Result<ExitCode>
 }
 
 /// Names come from a device, and must not steer a terminal.
+async fn settled_export(client: &mut Client) -> anyhow::Result<ExportState> {
+    loop {
+        let state = snapshot(client).await?.export;
+        if state.task.is_none() {
+            return Ok(state);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn export_text(state: &ExportState, items: &[ExportItem]) -> String {
+    let mut lines: Vec<String> = state.problem.iter().map(|p| printable(p)).collect();
+    lines.extend(items.iter().map(|item| {
+        let what = match item.outcome {
+            Exported::Planned => "would copy",
+            Exported::Made => "made",
+            Exported::Present => "there already",
+            Exported::Failed => "failed",
+            Exported::NotReached => "not reached",
+        };
+        let detail = item.detail.as_deref().map(printable).unwrap_or_default();
+        let (source, target) = (printable(&item.source), printable(&item.target));
+        let line = format!("{what}: {source} {target} {detail}");
+        line.trim_end().to_owned()
+    }));
+    if state.plan.is_some_and(|plan| plan.new > 0) {
+        lines.push("Nothing was written. Add --apply to copy these files.".into());
+    }
+    lines.join("\n") + "\n"
+}
+
 fn chosen_phone<'a>(phones: &'a [Phone], wanted: Option<&str>) -> anyhow::Result<&'a Phone> {
     let mut fitting = phones
         .iter()

@@ -4,6 +4,7 @@ pub mod client;
 pub mod desktop;
 pub mod diagnose;
 pub mod exchange;
+pub mod exporter;
 pub mod gallery;
 pub mod hub;
 pub mod importer;

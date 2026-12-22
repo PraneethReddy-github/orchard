@@ -194,7 +194,7 @@ export class App {
   async click(name) {
     const element = await until(`control "${name}"`, () =>
       this.run(
-        `[...document.querySelectorAll('button, input')].find((e) =>
+        `[...document.querySelectorAll('button, input')].find((e) => e.checkVisibility() &&
           [e.innerText?.trim(), e.ariaLabel, e.labels?.[0]?.innerText.trim()].includes(arguments[0]))`,
         name,
       ),

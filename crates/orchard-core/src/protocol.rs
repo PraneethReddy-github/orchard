@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
+use crate::convert::Quality;
 use crate::copy::OnConflict;
 use crate::device::{Facts, Link, Trust};
 use crate::replica::{Displaced, Ended, Totals};
@@ -226,6 +227,119 @@ pub enum Request {
     },
     /// Tries again to get ready for phones.
     RetryWireless,
+    /// Makes copies of saved originals in another folder. Originals are only planned, and
+    /// wait for `ApplyExport`.
+    Export {
+        from: ExportFrom,
+        output: String,
+        what: ExportWhat,
+    },
+    /// Copies exactly what the plan with this number showed.
+    ApplyExport {
+        plan: u32,
+    },
+    StopExport,
+    /// Forgets the last plan or result. Files stay.
+    DismissExport,
+    /// The files of the last plan or result, failures first. Paged like `UpkeepItems`.
+    ExportItems {
+        offset: usize,
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExportFrom {
+    Items {
+        /// Keys of assets, by device.
+        assets: BTreeMap<String, Vec<String>>,
+    },
+    /// Everything saved that fits, because so many keys may not fit into one request.
+    Saved { filter: Filter },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExportWhat {
+    /// Unchanged files under names from a template.
+    Originals {
+        template: String,
+        /// Dates in UTC instead of the time zone of this computer.
+        utc: bool,
+    },
+    Jpeg {
+        longest_side: Option<u32>,
+    },
+    Mp4 {
+        quality: Quality,
+        longest_side: Option<u32>,
+    },
+    WithoutLocation,
+    WithoutMetadata,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ExportState {
+    pub folder: String,
+    pub task: Option<ExportTask>,
+    pub plan: Option<ExportPlan>,
+    pub result: Option<ExportResult>,
+    /// Why nothing could be done at all.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ExportTask {
+    pub files: u64,
+    /// Zero until it is known.
+    pub total: u64,
+    pub percent: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ExportPlan {
+    pub number: u32,
+    pub new: u64,
+    pub present: u64,
+    pub failed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ExportResult {
+    pub made: u64,
+    pub present: u64,
+    pub failed: u64,
+    pub not_reached: u64,
+    pub stopped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ExportItem {
+    pub source: String,
+    /// Relative to the folder. Empty if there is none.
+    pub target: String,
+    pub outcome: Exported,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum Exported {
+    Planned,
+    Made,
+    /// The same contents were there already.
+    Present,
+    Failed,
+    NotReached,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +396,10 @@ pub enum Reply {
     },
     Displaced {
         files: Vec<Displaced>,
+        more: bool,
+    },
+    ExportItems {
+        items: Vec<ExportItem>,
         more: bool,
     },
     PairingCode {
@@ -388,6 +506,7 @@ pub struct Snapshot {
     pub desktop: DesktopState,
     pub upkeep: Upkeep,
     pub wireless: Wireless,
+    pub export: ExportState,
 }
 
 /// The service for phones on the network.

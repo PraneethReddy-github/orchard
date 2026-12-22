@@ -924,7 +924,8 @@ fn quoted(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use orchard_core::protocol::{
-        Bus, ClipboardState, DesktopState, Exchanged, Imports, PhoneRequest, Upkeep, Wireless,
+        Bus, ClipboardState, DesktopState, Exchanged, ExportState, Imports, PhoneRequest, Upkeep,
+        Wireless,
     };
 
     use super::*;
@@ -941,6 +942,7 @@ mod tests {
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
+            export: ExportState::default(),
         }
     }
 

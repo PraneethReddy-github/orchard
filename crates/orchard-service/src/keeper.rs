@@ -413,7 +413,10 @@ impl Folder {
 
 /// At most `limit` entries (never more than `PAGE`), and fewer once their text passes
 /// `PAGE_TEXT`. Says whether any are left.
-fn page<T: serde::Serialize>(mut rest: impl Iterator<Item = T>, limit: usize) -> (Vec<T>, bool) {
+pub(crate) fn page<T: serde::Serialize>(
+    mut rest: impl Iterator<Item = T>,
+    limit: usize,
+) -> (Vec<T>, bool) {
     let (mut found, mut text) = (Vec::new(), 0);
     while found.len() < limit.min(PAGE) && text < PAGE_TEXT {
         let Some(next) = rest.next() else {
@@ -487,7 +490,7 @@ fn words(error: &ReplicaError) -> String {
     }
 }
 
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     format!("{}{}.", first.unwrap_or_default(), chars.as_str())

@@ -12,7 +12,8 @@ use orchard_core::clips::Hidden;
 use orchard_core::device::Link;
 use orchard_core::product;
 use orchard_core::protocol::{
-    Call, ConnectedDevice, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine,
+    Call, ConnectedDevice, ErrorCode, ExportFrom, Failure, MAX_LINE, PROTOCOL, Reply, Request,
+    ServerLine,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, Semaphore};
@@ -22,6 +23,7 @@ use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
 use crate::exchange::Exchange;
+use crate::exporter::Exporter;
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
@@ -42,6 +44,7 @@ pub struct App {
     pub gallery: Arc<Gallery>,
     pub pasteboard: Arc<Pasteboard>,
     pub keeper: Arc<Keeper>,
+    pub exporter: Arc<Exporter>,
     pub exchange: Arc<Exchange>,
     /// Makes the connection for phones try again.
     pub retry_wireless: Arc<Notify>,
@@ -362,6 +365,27 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .map(|(files, more)| Reply::Displaced { files, more }),
         Request::Restore { id, run, path } => {
             app.keeper.restore(&id, &run, &path).map(|()| Reply::Done)
+        }
+        Request::Export { from, output, what } => {
+            let assets = match from {
+                ExportFrom::Items { assets } => assets,
+                ExportFrom::Saved { filter } => gallery.saved(&filter)?,
+            };
+            app.exporter.start(assets, &output, what)?;
+            Ok(Reply::Done)
+        }
+        Request::ApplyExport { plan } => app.exporter.apply(plan).map(|()| Reply::Done),
+        Request::StopExport => {
+            app.exporter.stop();
+            Ok(Reply::Done)
+        }
+        Request::DismissExport => {
+            app.exporter.dismiss();
+            Ok(Reply::Done)
+        }
+        Request::ExportItems { offset, limit } => {
+            let (items, more) = app.exporter.items(offset, limit);
+            Ok(Reply::ExportItems { items, more })
         }
         Request::PairingCode => {
             let (code, until) = app.exchange.pairing_code()?;

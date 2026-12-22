@@ -1,6 +1,7 @@
 //! Browsing: the catalog in memory and the pictures shown for it.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -99,6 +100,19 @@ impl Gallery {
         self.with_view(filter, |catalog, view| {
             let assets = catalog.page(view, offset, limit.min(PAGE));
             (view.outline.revision, assets)
+        })
+    }
+
+    /// Keys of everything saved that fits, by device.
+    pub fn saved(&self, filter: &Filter) -> Result<BTreeMap<String, Vec<String>>, Failure> {
+        self.with_view(filter, |catalog, view| {
+            let mut found: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for asset in catalog.page(view, 0, usize::MAX) {
+                if asset.saved > 0 {
+                    found.entry(asset.device).or_default().push(asset.key);
+                }
+            }
+            found
         })
     }
 
@@ -338,7 +352,7 @@ enum Input {
 }
 
 /// Which file shows the asset best, the lowest first. A person expects to see the edit.
-fn rank(piece: &Piece) -> Option<(u8, bool)> {
+pub(crate) fn rank(piece: &Piece) -> Option<(u8, bool, Reverse<Option<i64>>)> {
     let name = piece.path.rsplit('/').next().unwrap_or_default();
     let place = match (piece.part, format(&piece.path)) {
         (Part::Edit, Format::Image) if name.starts_with("FullSizeRender") => 0,
@@ -348,7 +362,8 @@ fn rank(piece: &Piece) -> Option<(u8, bool)> {
         (Part::Original | Part::Motion, Format::Video) => 4,
         _ => return None,
     };
-    Some((place, !piece.on_device))
+    // Of versions that are only saved, the newest.
+    Some((place, !piece.on_device, Reverse(piece.modified)))
 }
 
 fn cache_name(subject: &Subject, size: PictureSize) -> PathBuf {

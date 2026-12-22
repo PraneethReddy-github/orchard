@@ -78,7 +78,9 @@ impl Keep {
         ];
         match self {
             Self::Orientation => !in_exif_folder && tag == ORIENTATION,
-            Self::Date => in_exif_folder && [0x9000, DATE_ORIGINAL, 0x9011].contains(&tag),
+            Self::Date if in_exif_folder => [0x9000, DATE_ORIGINAL, 0x9011].contains(&tag),
+            // Where some raw files have it.
+            Self::Date => tag == DATE_ORIGINAL,
             Self::Camera if in_exif_folder => second.contains(&tag),
             Self::Camera => first.contains(&tag),
         }
@@ -180,11 +182,16 @@ impl Exif {
             _ => return None,
         };
         let block = Block { bytes, little };
-        let (first, pointer) = block.folder(usize::try_from(block.u32(4)?).ok()?, keep, false)?;
-        let second = match pointer {
+        let (mut first, pointer) =
+            block.folder(usize::try_from(block.u32(4)?).ok()?, keep, false)?;
+        let mut second = match pointer {
             Some(at) if keep != Keep::Orientation => block.folder(at, keep, true)?.0,
             _ => Vec::new(),
         };
+        if keep == Keep::Date {
+            let known = second.iter().any(|e| e.tag == DATE_ORIGINAL);
+            second.extend(first.drain(..).filter(|_| !known));
+        }
         Some(Self {
             little,
             first,

@@ -415,6 +415,7 @@ main {
 }
 
 input[type='search'],
+.export input[type='text'],
 select {
   height: 2.25rem;
   min-width: 0;
@@ -1410,6 +1411,54 @@ dialog::backdrop {
 
 dialog p {
   margin: 0.5rem 0 1.5rem;
+}
+
+.export form,
+.export fieldset,
+.export .options {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.export p {
+  margin: 0;
+}
+
+.export fieldset label,
+.export .check {
+  display: flex;
+  gap: 0.625rem;
+  align-items: start;
+}
+
+.export fieldset label > span > * {
+  display: block;
+}
+
+.export .options {
+  padding: 0.75rem 1rem;
+  border-radius: 12px;
+  background: var(--table);
+}
+
+.export .options.row {
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+}
+
+.export .options label:not(.check) {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.export .options input[type='text'] {
+  width: 100%;
+}
+
+.place {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .actions {

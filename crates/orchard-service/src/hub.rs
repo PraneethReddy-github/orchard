@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Link, Report, Trust, mask};
 use orchard_core::product;
 use orchard_core::protocol::{
-    Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, Failure, Health, Imports,
-    Snapshot, Upkeep, Wireless,
+    Bus, ClipboardState, ConnectedDevice, DesktopState, ErrorCode, ExportState, Failure, Health,
+    Imports, Snapshot, Upkeep, Wireless,
 };
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -71,6 +71,7 @@ struct State {
     desktop: DesktopState,
     upkeep: Upkeep,
     wireless: Wireless,
+    export: ExportState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -109,6 +110,7 @@ impl Hub {
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
+            export: ExportState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -124,6 +126,7 @@ impl Hub {
                 desktop: DesktopState::default(),
                 upkeep: Upkeep::default(),
                 wireless: Wireless::default(),
+                export: ExportState::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -152,6 +155,12 @@ impl Hub {
     pub fn set_wireless(&self, wireless: Wireless) {
         let mut state = self.lock();
         state.wireless = wireless;
+        self.publish(&state);
+    }
+
+    pub fn set_export(&self, export: ExportState) {
+        let mut state = self.lock();
+        state.export = export;
         self.publish(&state);
     }
 
@@ -516,6 +525,7 @@ impl Hub {
                 desktop: state.desktop,
                 upkeep: state.upkeep.clone(),
                 wireless: state.wireless.clone(),
+                export: state.export.clone(),
             };
             if *current == next {
                 return false;

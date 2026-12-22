@@ -51,6 +51,7 @@ const snapshot: Snapshot = {
     revision: 0,
   },
   desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
+  export: { folder: '', task: null, plan: null, result: null, problem: null },
   upkeep: { replicas: [], folders: {} },
   wireless: {
     state: { state: 'off' },
@@ -259,4 +260,19 @@ test('positions from an outdated list select nothing', async () => {
   await user.keyboard('{Tab}{Tab}{Control>}a{/Control}')
   expect(await screen.findByText('The list changed. Please select again.')).toBeTruthy()
   expect(screen.getByText('Nothing selected')).toBeTruthy()
+})
+
+test('a saved item is exported to the folder that was used last', async () => {
+  const start = { ...snapshot, export: { ...snapshot.export, folder: '/exports' } }
+  render(<Page start={start} />)
+  await userEvent.click(await tile(4))
+  await userEvent.click(await screen.findByRole('button', { name: 'Export…' }))
+  await userEvent.click(screen.getByRole('radio', { name: /^JPEG pictures/ }))
+  await userEvent.selectOptions(screen.getByLabelText('Longest side'), '1920')
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const sent = calls.list.find((c) => c.method === 'export')
+  expect(sent?.params).toMatchObject({
+    output: '/exports',
+    what: { kind: 'jpeg', longest_side: 1920 },
+  })
 })

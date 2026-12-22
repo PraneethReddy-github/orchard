@@ -9,6 +9,7 @@ use orchard_core::paths::Paths;
 use orchard_core::store::Store;
 use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::exchange::Exchange;
+use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -76,6 +77,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     };
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let keeper = Keeper::new(hub.clone(), store.clone())?;
+    let exporter = Exporter::new(hub.clone(), store.clone());
     let exchange = Exchange::new(
         hub.clone(),
         store.clone(),
@@ -95,6 +97,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         gallery,
         pasteboard: pasteboard.clone(),
         keeper: keeper.clone(),
+        exporter: exporter.clone(),
         exchange,
         retry_wireless: wireless.retry(),
         autostart: paths.autostart.clone(),
@@ -120,6 +123,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     tracing::info!("service stopping");
     importer.stop();
     keeper.stop_all();
+    exporter.stop_and_wait();
     std::fs::remove_file(paths.socket())?;
     Ok(())
 }

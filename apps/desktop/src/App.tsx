@@ -18,6 +18,7 @@ import { EmptyPage } from './ui/EmptyPage'
 import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
 import { StoragePage } from './ui/StoragePage'
+import { ExportStrip } from './ui/Export'
 import { TransferStrip } from './ui/TransferStrip'
 import { PairingQuestion, WirelessPage } from './ui/WirelessPage'
 import { TrustBadge } from './ui/TrustBadge'
@@ -186,6 +187,7 @@ export function App() {
         )}
       </main>
       <TransferStrip snapshot={snapshot} />
+      <ExportStrip state={snapshot.export} />
       {snapshot.wireless.request && (
         <PairingQuestion
           key={snapshot.wireless.request.request}

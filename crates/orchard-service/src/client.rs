@@ -5,7 +5,7 @@ use std::path::Path;
 
 use futures::{SinkExt, StreamExt};
 use orchard_core::protocol::{
-    Call, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine, Snapshot,
+    Call, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine, Snapshot,
 };
 use tokio::net::UnixStream;
 use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
@@ -54,6 +54,14 @@ impl Client {
         self.next_id += 1;
         let text = serde_json::to_string(&Call { id, request })
             .map_err(|e| ClientError::Lost(e.to_string()))?;
+        // The service would close the connection without a word.
+        if text.len() > MAX_LINE {
+            return Err(Failure {
+                code: ErrorCode::BadRequest,
+                message: "This is too much for one request. Select fewer items.".into(),
+            }
+            .into());
+        }
         self.lines.send(text).await?;
         loop {
             match self.receive().await? {

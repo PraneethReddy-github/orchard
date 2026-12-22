@@ -291,7 +291,10 @@ fn safe_name_parts(stem: &str, tail: &str) -> String {
 pub struct Item {
     /// Where the original is. Only read.
     pub path: PathBuf,
-    /// Relative to the archive. Items with the same folder and stem belong together.
+    /// Names whose paths have nothing to do with each other, such as a device.
+    pub scope: String,
+    /// As on the device. Within a scope, items with the same folder and stem belong
+    /// together. Several versions of a file may have the same path.
     pub relative: String,
     pub size: u64,
     /// From the archive's evidence.
@@ -328,19 +331,36 @@ pub struct Plan {
 ///
 /// Items that are not listed in the same call are not known to each other, so plan
 /// everything of one archive at once. The result does not depend on the order of `items`.
+/// `None` means that it was stopped.
 pub fn plan(
     items: &[Item],
     template: &Template,
     zone: Zone,
     output: &Path,
-) -> Result<Plan, OutputError> {
+    stop: &AtomicBool,
+) -> Result<Option<Plan>, OutputError> {
     let sources: Vec<&Path> = items.iter().map(|i| i.path.as_path()).collect();
     let output = check_output(output, &sources)?;
-    let by_path: BTreeMap<&str, &Item> = items.iter().map(|i| (i.relative.as_str(), i)).collect();
-    let mut claimed = Claims::new(&output);
+    let mut scopes: BTreeMap<&str, BTreeMap<&str, Vec<&Item>>> = BTreeMap::new();
+    for item in items {
+        let paths = scopes.entry(&item.scope).or_default();
+        paths.entry(&item.relative).or_default().push(item);
+    }
+    // The oldest version comes first, so that names stay when a newer one appears.
+    for versions in scopes.values_mut().flat_map(BTreeMap::values_mut) {
+        versions.sort_by_key(|i| (i.taken, &i.sha256, &i.path));
+    }
+    let groups = scopes.values().flat_map(|by_path| {
+        let groups = group(by_path.keys().copied()).into_iter();
+        groups.map(move |(key, parts)| (by_path, key, parts))
+    });
+    let mut claimed = Claims::new(&output, stop);
     let mut entries = Vec::new();
-    for (key, parts) in group(by_path.keys().copied()) {
-        let members: Vec<(Part, &Item)> = parts.iter().map(|(p, rel)| (*p, by_path[rel])).collect();
+    for (by_path, key, parts) in groups {
+        let members: Vec<(Part, &Item)> = parts
+            .iter()
+            .flat_map(|(part, path)| by_path[path].iter().map(|item| (*part, *item)))
+            .collect();
         let taken = members.iter().find_map(|(_, item)| item.taken);
         let when = taken.and_then(|ms| zone.wall_clock(ms));
         let dated = |text: Option<String>| text.unwrap_or_else(|| UNDATED.into());
@@ -372,6 +392,10 @@ pub fn plan(
                 .map(|(target, (_, item))| claimed.check(target, item))
                 .collect::<Option<Vec<_>>>()
         });
+        // Comparisons that were cut short decided nothing.
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         match named {
             Some(verdicts) => {
                 for ((target, status), (_, item)) in verdicts.into_iter().zip(&members) {
@@ -390,7 +414,7 @@ pub fn plan(
             })),
         }
     }
-    Ok(Plan { output, entries })
+    Ok(Some(Plan { output, entries }))
 }
 
 fn kind(parts: &[(Part, &str)]) -> &'static str {
@@ -445,15 +469,17 @@ fn member_names(
 /// Names that are spoken for: by earlier items of the plan, or by files on disk.
 struct Claims<'a> {
     output: &'a Path,
+    stop: &'a AtomicBool,
     planned: HashSet<String>,
     /// Lowercase name to real name, per folder.
     folders: HashMap<String, HashMap<String, String>>,
 }
 
 impl<'a> Claims<'a> {
-    fn new(output: &'a Path) -> Self {
+    fn new(output: &'a Path, stop: &'a AtomicBool) -> Self {
         Self {
             output,
+            stop,
             planned: HashSet::new(),
             folders: HashMap::new(),
         }
@@ -483,7 +509,7 @@ impl<'a> Claims<'a> {
         } else {
             format!("{folder}/{real}")
         };
-        let same = same_file(&self.output.join(&real), item);
+        let same = same_file(&self.output.join(&real), item, self.stop);
         if same && !self.planned.contains(&real.to_lowercase()) {
             Some((real, Status::Present))
         } else {
@@ -496,9 +522,9 @@ impl<'a> Claims<'a> {
     }
 }
 
-fn same_file(path: &Path, item: &Item) -> bool {
+fn same_file(path: &Path, item: &Item, stop: &AtomicBool) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == item.size)
-        && hash_path(path, &AtomicBool::new(false)).is_ok_and(|hash| hash == item.sha256)
+        && hash_path(path, stop).is_ok_and(|hash| hash == item.sha256)
 }
 
 fn hash_path(path: &Path, stop: &AtomicBool) -> Result<String, CopyError> {
@@ -840,6 +866,7 @@ pub(crate) mod tests {
                 .unwrap();
             items.push(Item {
                 path,
+                scope: "phone".into(),
                 relative: (*relative).into(),
                 size: bytes.len() as u64,
                 sha256: sha(bytes),
@@ -852,6 +879,51 @@ pub(crate) mod tests {
 
     fn template(text: &str) -> Template {
         Template::parse(text).unwrap()
+    }
+
+    fn plan(
+        items: &[Item],
+        template: &Template,
+        zone: Zone,
+        output: &Path,
+    ) -> Result<Plan, OutputError> {
+        super::plan(items, template, zone, output, &GO).map(|plan| plan.expect("not stopped"))
+    }
+
+    #[test]
+    fn versions_and_devices_never_hide_each_other() {
+        let (_dir, mut items) = archive_with(&[
+            ("DCIM/100APPLE/IMG_0001.JPG", &b"old"[..], Some(1000)),
+            ("DCIM/101APPLE/IMG_0002.JPG", &b"new"[..], Some(2000)),
+            (
+                "DCIM/102APPLE/IMG_0003.JPG",
+                &b"other phone"[..],
+                Some(3000),
+            ),
+        ]);
+        for item in &mut items {
+            item.relative = "DCIM/100APPLE/IMG_0001.JPG".into();
+        }
+        items[2].scope = "tablet".into();
+        let out = tempfile::tempdir().unwrap();
+        let shown = plan(&items, &template("{name}"), Zone::Utc, out.path()).unwrap();
+        let mut got: Vec<_> = shown
+            .entries
+            .iter()
+            .map(|e| (e.item.sha256.clone(), e.target.as_str()))
+            .collect();
+        got.sort_by_key(|(_, target)| *target);
+        assert_eq!(
+            got,
+            [
+                (sha(b"new"), "IMG_0001 (2).JPG"),
+                (sha(b"other phone"), "IMG_0001 (3).JPG"),
+                (sha(b"old"), "IMG_0001.JPG"),
+            ]
+        );
+        let stopped = AtomicBool::new(true);
+        let none = super::plan(&items, &template("{name}"), Zone::Utc, out.path(), &stopped);
+        assert_eq!(none.unwrap(), None);
     }
 
     fn targets(plan: &Plan) -> Vec<&str> {

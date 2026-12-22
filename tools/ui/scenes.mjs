@@ -262,6 +262,52 @@ const scenes = {
     await app.sees("401 items");
   },
 
+  async export({ start }) {
+    const files = { "photos/.keep": "", "out/.keep": "", ...pictures("phone", 12) };
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: small,
+      files,
+    });
+    const [folder, out] = ["photos", "out"].map((f) => join(app.home, f));
+    assert.equal((await app.cli("import", folder)).code, 0);
+    // The window offers the folder of the last export, because the folder dialog belongs
+    // to the desktop and cannot be driven from here.
+    const shown = await app.cli("export", out, "--find", "IMG_0002");
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, /would copy: IMG_0002/);
+    assert.deepEqual(await readdir(out), [".keep"]);
+    await app.sees("1 file would be copied");
+    await app.click("Cancel");
+
+    await app.click("Photos");
+    await app.paints(3);
+    await app.pick(1);
+    await app.click("Export…");
+    await app.sees("Export 1 item");
+    await app.shoot("export-1366-light");
+    await app.click("Show names");
+    await app.sees("1 file would be copied");
+    await app.click("Show files");
+    await app.sees("What would be copied");
+    await app.shoot("export-plan-1366-light");
+    await app.press(ESCAPE);
+    await app.click("Copy 1 file");
+    await app.sees("Export finished");
+    const names = await readdir(out, { recursive: true });
+    assert.equal(names.filter((n) => n.endsWith(".JPG")).length, 1, names.join());
+
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Photos");
+    await app.click("Export…");
+    await app.run(`[...document.querySelectorAll('.export [type=radio]')][2].click()`);
+    await app.shoot("export-video-1366-dark");
+    await app.click("Export");
+    await app.sees("1 not possible");
+    await app.shoot("export-failed-1366-dark");
+  },
+
   async small_library({ start }) {
     const app = await start({
       devices: [{ ...phone, media: "phone" }],

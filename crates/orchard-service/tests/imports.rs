@@ -10,11 +10,13 @@ use orchard_core::catalog::{Filter, Place};
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
 use orchard_core::protocol::{
-    ErrorCode, FolderState, PictureSize, Reply, Request, Snapshot, Started, What,
+    ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, FolderState, PictureSize,
+    Reply, Request, Snapshot, Started, What,
 };
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
+use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -59,6 +61,7 @@ impl Service {
         let pasteboard =
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
+        let exporter = Exporter::new(hub.clone(), store.clone());
         let received = dir.join("received");
         let exchange = Exchange::new(hub.clone(), store, pasteboard.clone(), received).unwrap();
         let app = App {
@@ -67,6 +70,7 @@ impl Service {
             gallery,
             pasteboard,
             keeper,
+            exporter,
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.join("autostart"),
@@ -940,4 +944,174 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+/// The state after the export that was just started. A short one can end between two updates.
+async fn settled_export(service: &Service) -> ExportState {
+    loop {
+        let Reply::Snapshot(now) = service.call(Request::Snapshot).await.unwrap() else {
+            panic!("wrong reply");
+        };
+        if now.export.task.is_none() {
+            return now.export;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn exported(service: &Service) -> Vec<ExportItem> {
+    let request = Request::ExportItems {
+        offset: 0,
+        limit: 500,
+    };
+    match service.call(request).await.unwrap() {
+        Reply::ExportItems { items, more: false } => items,
+        other => panic!("wrong reply: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exports_leave_originals_alone_and_apply_only_what_was_shown() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let taken = files.phone().join("DCIM/100APPLE/IMG_0009.JPG");
+    photo(&taken, 64, [200, 40, 40]);
+    let scan = Request::Scan { udid: PHONE.into() };
+    service.call(scan).await.unwrap();
+    until(&mut updates, |s| new_files(s) == Some(4)).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let out = files.dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let export = |key: &str, output: &Path, what| Request::Export {
+        from: ExportFrom::Items {
+            assets: [(PHONE.to_owned(), vec![format!("DCIM/100APPLE/{key}")])].into(),
+        },
+        output: output.to_str().unwrap().into(),
+        what,
+    };
+    let originals = |template: &str| ExportWhat::Originals {
+        template: template.into(),
+        utc: true,
+    };
+
+    // Nothing is written before the plan was seen, and an old plan is refused.
+    let wrong = export("IMG_0009", &out, originals("{nonsense}"));
+    assert!(service.call(wrong).await.is_err());
+    let request = export("IMG_0009", &out, originals("sorted/{name}"));
+    service.call(request).await.unwrap();
+    let shown = settled_export(&service).await;
+    let plan = shown.plan.unwrap();
+    assert_eq!((plan.new, plan.present, plan.failed), (1, 0, 0));
+    assert_eq!(exported(&service).await[0].target, "sorted/IMG_0009.JPG");
+    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+    let old = Request::ApplyExport {
+        plan: plan.number + 1,
+    };
+    assert!(service.call(old).await.is_err());
+    let apply = Request::ApplyExport { plan: plan.number };
+    service.call(apply.clone()).await.unwrap();
+    let done = settled_export(&service).await;
+    assert_eq!(done.result.unwrap().made, 1);
+    assert!(out.join("sorted/IMG_0009.JPG").is_file());
+    assert!(service.call(apply).await.is_err());
+
+    let jpeg = || ExportWhat::Jpeg {
+        longest_side: Some(32),
+    };
+    let request = export("IMG_0009", &out, jpeg());
+    service.call(request).await.unwrap();
+    settled_export(&service).await;
+    assert_eq!(exported(&service).await[0].target, "IMG_0009.jpg");
+    assert_eq!(
+        image::image_dimensions(out.join("IMG_0009.jpg")).unwrap(),
+        (32, 16)
+    );
+
+    // Into the archive itself, an original that changed, and one that is not saved.
+    let inside = Path::new(&archive.path);
+    service
+        .call(export("IMG_0009", inside, jpeg()))
+        .await
+        .unwrap();
+    settled_export(&service).await;
+    let refused = exported(&service).await;
+    assert_eq!(refused[0].outcome, Exported::Failed);
+    assert!(refused[0].detail.as_ref().unwrap().contains("archive"));
+    let mut saved = walk(inside).into_iter();
+    let original = saved.find(|p| p.ends_with("IMG_0009.JPG")).unwrap();
+    let mut bytes = std::fs::read(&original).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&original, bytes).unwrap();
+    for key in ["IMG_0009", "IMG_7777"] {
+        service.call(export(key, &out, jpeg())).await.unwrap();
+        settled_export(&service).await;
+        assert_eq!(
+            exported(&service).await[0].outcome,
+            Exported::Failed,
+            "{key}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_takes_the_edit_and_names_what_it_could_not_read() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let at = |path: &str| files.phone().join(path);
+    photo(&at("DCIM/100APPLE/IMG_0009.JPG"), 64, [200, 40, 40]);
+    let edit = at("PhotoData/Mutations/DCIM/100APPLE/IMG_0009/Adjustments/FullSizeRender.jpg");
+    photo(&edit, 64, [40, 40, 200]);
+    let scan = || Request::Scan { udid: PHONE.into() };
+    service.call(scan()).await.unwrap();
+    until(&mut updates, |s| new_files(s) == Some(5)).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let out = files.dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let export = |what| Request::Export {
+        from: ExportFrom::Saved {
+            filter: Filter {
+                text: "IMG_0009".into(),
+                ..Filter::default()
+            },
+        },
+        output: out.to_str().unwrap().into(),
+        what,
+    };
+    let originals = || ExportWhat::Originals {
+        template: "{name}".into(),
+        utc: true,
+    };
+    service.call(export(originals())).await.unwrap();
+    settled_export(&service).await;
+    let mut names: Vec<_> = exported(&service).await;
+    names.sort_by(|a, b| a.target.cmp(&b.target));
+    let names: Vec<_> = names.iter().map(|i| i.target.as_str()).collect();
+    assert_eq!(names, ["IMG_0009 (edited).jpg", "IMG_0009.JPG"]);
+    let jpeg = || ExportWhat::Jpeg { longest_side: None };
+    service.call(export(jpeg())).await.unwrap();
+    assert_eq!(settled_export(&service).await.result.unwrap().made, 1);
+    let pixel = image::open(out.join("IMG_0009.jpg")).unwrap().to_rgb8();
+    assert!(pixel.get_pixel(5, 5).0[2] > 150, "the edit");
+
+    // The saved edit is gone: neither the plan, nor what follows it, may hide that.
+    let saved = walk(Path::new(&archive.path)).into_iter();
+    let saved: Vec<_> = saved
+        .filter(|p| p.ends_with("Adjustments/FullSizeRender.jpg"))
+        .collect();
+    assert_eq!(saved.len(), 1);
+    std::fs::remove_file(&saved[0]).unwrap();
+    service.call(export(originals())).await.unwrap();
+    let plan = settled_export(&service).await.plan.unwrap();
+    assert_eq!((plan.new, plan.failed), (1, 1));
+    let apply = Request::ApplyExport { plan: plan.number };
+    service.call(apply).await.unwrap();
+    let result = settled_export(&service).await.result.unwrap();
+    assert_eq!((result.made, result.failed), (1, 1));
+    service.call(export(jpeg())).await.unwrap();
+    let result = settled_export(&service).await.result.unwrap();
+    assert_eq!((result.made, result.failed), (0, 1));
 }
