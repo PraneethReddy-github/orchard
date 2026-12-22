@@ -273,7 +273,13 @@ async fn nothing_listens_before_it_is_switched_on_and_after_it_is_switched_off()
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
     desk.save(|settings| settings.wireless.on = false);
     desk.until(|w| w.state == WirelessState::Off).await;
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    // Programs that other tests start right now share the socket until they run. Nobody accepts
+    // connections on it any more, and it is gone in a moment.
+    let started = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(started.elapsed() < Duration::from_secs(1), "still open");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
