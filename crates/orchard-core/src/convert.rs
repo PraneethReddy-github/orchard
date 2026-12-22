@@ -2073,8 +2073,8 @@ mod tests {
             );
             assert!(files(out.path()).is_empty());
         }
-        let Some(full) = full_folder() else {
-            return skipped("full output", "/dev/shm is not there");
+        let Some((_turn, full)) = full_folder() else {
+            return skipped("full output", "there is no small file system");
         };
         for action in [jpeg_action(None), copy_action(Metadata::Keep)] {
             let result = make(&source, full.path(), action);

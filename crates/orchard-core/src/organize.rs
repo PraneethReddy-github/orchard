@@ -790,6 +790,8 @@ pub fn exact_duplicates(
 pub(crate) mod tests {
     use super::*;
     use crate::archive::{Archive, Evidence};
+    use crate::backup::free_bytes;
+    use std::sync::MutexGuard;
     use std::time::{Duration, SystemTime};
 
     static GO: AtomicBool = AtomicBool::new(false);
@@ -1474,9 +1476,11 @@ pub(crate) mod tests {
     }
 
     /// A folder on a small file system with no room left, or `None` where there is none.
-    pub(crate) fn full_folder() -> Option<tempfile::TempDir> {
+    pub(crate) fn full_folder() -> Option<(MutexGuard<'static, ()>, tempfile::TempDir)> {
+        let turn = crate::small_drive_turn();
         let shm = Path::new("/dev/shm");
-        if !shm.is_dir() {
+        // Filling a large one would take the memory of the whole machine.
+        if free_bytes(shm).ok()? > 256 << 20 {
             return None;
         }
         let full = tempfile::tempdir_in(shm).ok()?;
@@ -1484,7 +1488,7 @@ pub(crate) mod tests {
         let chunk = vec![0u8; 1 << 20];
         while filler.write_all(&chunk).is_ok() {}
         while filler.write_all(&chunk[..512]).is_ok() {}
-        Some(full)
+        Some((turn, full))
     }
 
     #[test]
@@ -1493,8 +1497,8 @@ pub(crate) mod tests {
             ("a/IMG_1.JPG", &vec![1u8; 3 << 20], Some(NOON)),
             ("a/IMG_2.JPG", b"x", Some(NOON)),
         ]);
-        let Some(out) = full_folder() else {
-            return skipped("full drive", "/dev/shm is not there");
+        let Some((_turn, out)) = full_folder() else {
+            return skipped("full drive", "there is no small file system");
         };
         let p = plan(&items, &template("{name}"), Zone::Utc, out.path()).unwrap();
         let report = go(&p);

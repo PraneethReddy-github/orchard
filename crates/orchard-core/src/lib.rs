@@ -27,3 +27,10 @@ pub mod source;
 pub mod store;
 pub mod usage;
 pub mod verify;
+
+/// Some tests fill the only small file system there is, so its users take turns.
+#[cfg(test)]
+pub(crate) fn small_drive_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}

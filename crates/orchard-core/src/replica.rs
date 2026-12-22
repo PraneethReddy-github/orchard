@@ -3224,6 +3224,7 @@ mod tests {
             return;
         }
         let pair = Pair::new();
+        let _turn = crate::small_drive_turn();
         let replica = tempfile::tempdir_in(shm).unwrap();
         create_replica(&pair.primary, replica.path(), "full", true).unwrap();
         put(&pair.primary, "a.txt", b"small", 1);
@@ -3414,6 +3415,7 @@ mod tests {
             eprintln!("no second drive available, test skipped");
             return;
         }
+        let _turn = crate::small_drive_turn();
         let elsewhere = tempfile::tempdir_in(other).unwrap();
         create_replica(&pair.primary, elsewhere.path(), "id", false).unwrap();
     }
