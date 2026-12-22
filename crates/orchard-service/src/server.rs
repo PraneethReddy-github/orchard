@@ -338,6 +338,33 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .backups
             .protect(&udid, password.0, on)
             .map(|()| Reply::Done),
+        Request::OpenBackup { udid, id, password } => app
+            .backups
+            .open(&udid, &id, password.as_ref().map(|p| p.0.as_str()))
+            .map(Reply::BackupContents),
+        Request::CloseBackup => {
+            app.backups.close();
+            Ok(Reply::Done)
+        }
+        Request::BackupItems {
+            udid,
+            id,
+            of,
+            offset,
+            limit,
+        } => app
+            .backups
+            .items(&udid, &id, &of, offset, limit)
+            .map(Reply::BackupItems),
+        Request::ExtractBackup {
+            udid,
+            id,
+            wanted,
+            folder,
+        } => app
+            .backups
+            .extract(&udid, &id, wanted, &folder)
+            .map(|()| Reply::Done),
         Request::Usage => app.drives.report().map(Reply::Usage),
         Request::SendFiles { phone, paths } => app
             .exchange

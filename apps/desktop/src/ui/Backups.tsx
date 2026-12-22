@@ -10,6 +10,8 @@ import { bytes, count, moment } from '../format'
 import { t } from '../messages'
 import { call, chooseFolder, failureText } from '../service'
 import type { SettingsState } from '../settings'
+import { BackupProgress } from './BackupProgress'
+import { InsideBackup } from './InsideBackup'
 import { Problem } from './Problem'
 import { useRequests } from './useRequests'
 
@@ -166,6 +168,7 @@ function Device(props: {
   const { udid, name, isHere, isPlugged, made, task, ended, isBlocked } = props
   const { busy, failure, setFailure, send } = useRequests()
   const confirm = useRef<HTMLDialogElement>(null)
+  const [inside, setInside] = useState<Backup>()
   const isQuestion = failure?.code === 'needs_confirmation'
 
   useEffect(() => {
@@ -184,7 +187,7 @@ function Device(props: {
       </div>
       {!isQuestion && <Problem text={failure?.message ?? ended?.problem} />}
       {task ? (
-        <Progress task={task} />
+        <BackupProgress task={task} />
       ) : (
         isHere && (
           <button
@@ -211,9 +214,23 @@ function Device(props: {
             before={made[index + 1]}
             isKept={backup === kept}
             isBlocked={busy || isBlocked}
+            onLook={() => {
+              setInside(backup)
+            }}
           />
         ))}
       </ul>
+      {inside && (
+        <InsideBackup
+          backup={inside}
+          task={task}
+          ended={ended}
+          isBlocked={isBlocked}
+          onClose={() => {
+            setInside(undefined)
+          }}
+        />
+      )}
       <dialog
         ref={confirm}
         aria-labelledby={`small-${udid}`}
@@ -240,31 +257,14 @@ function Device(props: {
   )
 }
 
-function Progress({ task }: { task: BackupTask }) {
-  const { busy, send } = useRequests()
-  const { work, step, percent } = task
-  const text = t(work === 'make' ? `backups.step.${step}` : `backups.work.${work}`)
-  return (
-    <div className="work">
-      <span role="status">{text}</span>
-      <progress aria-label={text} max={100} value={percent ?? undefined} />
-      <span className="quiet">{task.bytes > 0 && bytes(task.bytes)}</span>
-      {(work === 'make' || work === 'check') && (
-        <button disabled={busy} onClick={() => void send({ method: 'stop_backup' })}>
-          {t('backups.stop')}
-        </button>
-      )}
-    </div>
-  )
-}
-
 function Made(props: {
   backup: Backup
   before: Backup | undefined
   isKept: boolean
   isBlocked: boolean
+  onLook: () => void
 }) {
-  const { backup, before, isKept, isBlocked } = props
+  const { backup, before, isKept, isBlocked, onLook } = props
   const { udid, id, checked, absent } = backup
   const { failure, setFailure, send } = useRequests()
   const [difference, setDifference] = useState<BackupDifference>()
@@ -321,6 +321,14 @@ function Made(props: {
       )}
       <Problem text={failure?.message} />
       <div className="actions start">
+        <button
+          className="inline"
+          aria-label={t('inside.look.of', { when })}
+          disabled={isBlocked}
+          onClick={onLook}
+        >
+          {t('inside.look')}
+        </button>
         <button
           className="inline"
           aria-label={t('backups.check.of', { when })}

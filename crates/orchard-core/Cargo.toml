@@ -5,16 +5,28 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Makes small backups for tests.
+fixture = []
+
 [dependencies]
+aes = "0.8"
+aes-kw = "0.2"
+cbc = "0.1"
 cap-std = "4"
+chrono-tz = { version = "0.10", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3"
-plist = "1"
+flate2 = "1"
+pbkdf2 = "0.12"
+# The feature gives access to the reader that works step by step, which may change with a minor version.
+plist = { version = ">=1.11, <1.12", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+sha1 = "0.10"
 sha2 = "0.10"
 async-trait.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["limits", "serialize"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -22,6 +34,10 @@ tokio.workspace = true
 
 [dev-dependencies]
 ts-rs = "12"
+
+[[example]]
+name = "test_backup"
+required-features = ["fixture"]
 
 [lints]
 workspace = true

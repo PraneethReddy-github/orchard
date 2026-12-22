@@ -4,8 +4,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use orchard_core::contents::fixture::write;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
-use orchard_core::protocol::{BackupWork, BackupsState, ErrorCode};
+use orchard_core::extract::Wanted;
+use orchard_core::personal::{ATTACHMENTS, PersonalKind, fixture::files};
+use orchard_core::protocol::{BackupItems, BackupWork, BackupsState, ErrorCode, ItemsOf};
 use orchard_core::store::{BackupSettings, Settings, Store};
 use orchard_service::backups::Backups;
 use orchard_service::hub::{Hub, Timing};
@@ -328,4 +331,112 @@ async fn the_password_goes_to_the_device_and_nowhere_else() {
     let seen = format!("{stored:?}{:?}", f.hub.snapshot());
     assert!(!seen.contains("secret") && !seen.contains("wrong\""));
     assert!(!f.dir.path().join("scratch").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_backup_is_read_and_extracted_with_its_password_only() {
+    let f = Fixture::start(0, 0).await;
+    let phone = f.dir.path().join("phone");
+    std::fs::remove_dir_all(&phone).unwrap();
+    let mut files = files();
+    let long = "x".repeat(300_000);
+    let messages = files
+        .iter_mut()
+        .find(|(_, path, _)| path.ends_with("sms.db"));
+    let messages = &mut messages.unwrap().2;
+    *messages = with_long_messages(messages, &long);
+    write(&phone, &files, Some("secret"));
+    f.backups.choose(&f.drive()).unwrap();
+    f.make().await;
+    let id = f.state().made[0].id.clone();
+    let open = |password| f.backups.open(PHONE, &id, password);
+    let items = |of| f.backups.items(PHONE, &id, &of, 0, 100);
+    let calls = Wanted::Personal {
+        kind: PersonalKind::Calls,
+    };
+    let out = f.dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let out = out.to_string_lossy().into_owned();
+
+    let chat = ItemsOf::Chat { chat: 1 };
+    assert_eq!(open(None).unwrap_err().code, ErrorCode::NeedsPassword);
+    let wrong = open(Some("Secret")).unwrap_err();
+    assert_eq!(wrong.code, ErrorCode::WrongPassword);
+    assert!(items(chat.clone()).is_err());
+    let refused = f.backups.extract(PHONE, &id, calls.clone(), &out);
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NeedsPassword);
+
+    let about = open(Some("secret")).unwrap();
+    assert_eq!(about.kinds, PersonalKind::ALL);
+    assert_eq!(about.apps, ["org.example.notes"]);
+    assert_eq!(open(None).unwrap(), about, "it stays open");
+    for kind in PersonalKind::ALL {
+        let page = items(ItemsOf::Personal { kind }).unwrap();
+        assert!(!page.more);
+        assert!(!format!("{page:?}").contains("Ines"), "never in a log");
+    }
+    // Every page fits into one answer, whatever people write.
+    let mut seen = 0;
+    loop {
+        let page = f.backups.items(PHONE, &id, &chat, seen, 100).unwrap();
+        assert!(serde_json::to_string(&page).unwrap().len() < 800_000);
+        let BackupItems::Messages(found) = page.items else {
+            panic!("no messages");
+        };
+        seen += found.len();
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(seen, 32);
+
+    f.backups.extract(PHONE, &id, calls.clone(), &out).unwrap();
+    assert_eq!(f.ended(BackupWork::Extract).await, None);
+    let folder = f.state().ended[PHONE].folder.clone().unwrap();
+    assert!(folder.starts_with(&out));
+    assert!(Path::new(&folder).join("Calls.csv").is_file());
+    let whole = Wanted::Chat { chat: 1 };
+    f.backups.extract(PHONE, &id, whole, &out).unwrap();
+    assert_eq!(f.ended(BackupWork::Extract).await, None);
+    let folder = f.state().ended[PHONE].folder.clone().unwrap();
+    let text = std::fs::read_to_string(Path::new(&folder).join("+33600000001.csv"));
+    assert!(text.unwrap().contains(&long), "extracted texts are whole");
+
+    let made = f.state().folder.unwrap().path;
+    f.backups.extract(PHONE, &id, calls.clone(), &made).unwrap();
+    let problem = f.ended(BackupWork::Extract).await.unwrap();
+    assert!(problem.contains("belongs to the backups"), "{problem}");
+
+    let picture = ItemsOf::Folder {
+        domain: ATTACHMENTS.into(),
+        path: "Library/SMS/Attachments/aa".into(),
+    };
+    let BackupItems::Files(found) = items(picture).unwrap().items else {
+        panic!("no files");
+    };
+    assert_eq!((found[0].name.as_str(), found[0].size), ("pier.jpg", 7));
+    // Reading changes nothing.
+    f.backups.check(PHONE, &id).unwrap();
+    assert_eq!(f.ended(BackupWork::Check).await, None);
+    f.backups.close();
+    assert_eq!(open(None).unwrap_err().code, ErrorCode::NeedsPassword);
+}
+
+fn with_long_messages(database: &[u8], long: &str) -> Vec<u8> {
+    let at = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(at.path(), database).unwrap();
+    let db = rusqlite::Connection::open(at.path()).unwrap();
+    db.pragma_update(None, "journal_mode", "delete").unwrap();
+    for number in 100..130 {
+        let row = (number, long);
+        db.execute(
+            "INSERT INTO message (ROWID, text, handle_id, date, is_from_me) VALUES (?1, ?2, 1, 1, 0)",
+            row,
+        )
+        .unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1, ?1)", [number])
+            .unwrap();
+    }
+    drop(db);
+    std::fs::read(at.path()).unwrap()
 }

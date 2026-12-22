@@ -4,7 +4,7 @@ import type { BackupWork } from "./BackupWork";
 
 export type BackupTask = { udid: string, work: BackupWork, 
 /**
- * The backup that is checked.
+ * The backup that is checked, deleted or read.
  */
 backup: string | null, step: BackupStep, bytes: number, 
 /**

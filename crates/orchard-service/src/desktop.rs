@@ -1076,6 +1076,7 @@ mod tests {
                 at,
                 device: "Mara’s <b>iPhone".into(),
                 problem: problem.map(str::to_owned),
+                folder: None,
             };
             state.backups.ended.insert("d".into(), end);
             state

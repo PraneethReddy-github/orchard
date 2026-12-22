@@ -9,15 +9,18 @@ use clap::{Parser, Subcommand};
 use orchard_core::backup::Backup;
 use orchard_core::catalog::Filter;
 use orchard_core::clips::{Clip, ClipKind, Hidden};
+use orchard_core::contents::Kind;
 use orchard_core::convert::Quality;
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::explore::{Entry, EntryKind, FilePlace};
+use orchard_core::extract::Wanted;
 use orchard_core::paths::Paths;
+use orchard_core::personal::{self, PersonalKind};
 use orchard_core::protocol::{
-    BackupStep, BackupsState, Bus, Check, ConnectedDevice, DriveSpace, ExportFrom, ExportItem,
-    ExportState, ExportWhat, Exported, Finding, Phone, Reply, Request, Snapshot, Started,
-    UsageReport, Wireless, WirelessState,
+    BackupContents, BackupItems, BackupStep, BackupsState, Bus, Check, ConnectedDevice, DriveSpace,
+    ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, Finding, ItemsOf, Phone,
+    Reply, Request, Snapshot, Started, UsageReport, Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
@@ -197,6 +200,29 @@ enum BackupCommand {
         #[command(flatten)]
         of: Owner,
     },
+    /// Show what is in a backup. Without more it lists personal data, apps and what takes room.
+    /// Asks for the password if there is one, or reads it from standard input. The service
+    /// keeps the backup open until nobody used it for ten minutes.
+    Show {
+        backup: String,
+        #[command(flatten)]
+        part: BackupPart,
+        #[command(flatten)]
+        of: Owner,
+    },
+    /// Copy something out of a backup into a new folder. The backup stays as it is.
+    Extract {
+        backup: String,
+        #[command(flatten)]
+        part: BackupPart,
+        /// The new folder is made in here.
+        #[arg(long)]
+        to: PathBuf,
+        #[command(flatten)]
+        of: Owner,
+    },
+    /// Close the backup that `show` or `extract` opened, and forget its keys.
+    Close,
     /// Encrypt all backups of a device with a password, or stop that. Asks for the password,
     /// or reads it from standard input.
     Password {
@@ -206,6 +232,60 @@ enum BackupCommand {
     },
     /// Stop what is being done with backups.
     Stop,
+}
+
+#[derive(clap::Args)]
+struct BackupPart {
+    /// All of one kind.
+    #[arg(value_enum)]
+    kind: Option<PersonalData>,
+    /// Only this conversation, by the number that `show <backup> messages` gives.
+    #[arg(long, conflicts_with_all = ["kind", "files"])]
+    chat: Option<i64>,
+    /// Files of an app or a part of the system, by a name that `show <backup>` gives, such as
+    /// `AppDomain-org.example` or `AppDomain-org.example/Documents/list.txt`.
+    #[arg(long, conflicts_with = "kind", value_name = "PLACE")]
+    files: Option<String>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PersonalData {
+    Contacts,
+    Calendar,
+    Calls,
+    Messages,
+    Memos,
+    Notes,
+}
+
+impl From<PersonalData> for PersonalKind {
+    fn from(data: PersonalData) -> Self {
+        match data {
+            PersonalData::Contacts => Self::Contacts,
+            PersonalData::Calendar => Self::Events,
+            PersonalData::Calls => Self::Calls,
+            PersonalData::Messages => Self::Messages,
+            PersonalData::Memos => Self::Memos,
+            PersonalData::Notes => Self::Notes,
+        }
+    }
+}
+
+impl BackupPart {
+    fn wanted(&self) -> Option<Wanted> {
+        if let Some(kind) = self.kind {
+            return Some(Wanted::Personal { kind: kind.into() });
+        }
+        if let Some(chat) = self.chat {
+            return Some(Wanted::Chat { chat });
+        }
+        let files = self.files.as_ref()?;
+        let (domain, path) = files.split_once('/').unwrap_or((files, ""));
+        Some(Wanted::Files {
+            domain: domain.into(),
+            path: path.trim_end_matches('/').into(),
+        })
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -922,11 +1002,214 @@ async fn back_up(
                 );
             }
         }
+        BackupCommand::Show { backup, part, of } => {
+            let backup = of.find(&state.made, &backup)?;
+            let about = open_backup(client, &backup).await?;
+            match part.wanted() {
+                None if json => print_json(&about)?,
+                None => print_contents(&about),
+                Some(wanted) => {
+                    let of = match wanted {
+                        Wanted::Personal { kind } => ItemsOf::Personal { kind },
+                        Wanted::Chat { chat } => ItemsOf::Chat { chat },
+                        Wanted::Files { domain, path } => ItemsOf::Folder { domain, path },
+                    };
+                    show_items(client, &backup, &of, json).await?;
+                }
+            }
+        }
+        BackupCommand::Extract {
+            backup,
+            part,
+            to,
+            of,
+        } => {
+            let backup = of.find(&state.made, &backup)?;
+            let wanted = part.wanted();
+            let wanted = wanted.context("say what to extract: a kind, --chat or --files")?;
+            let to = std::path::absolute(to)?;
+            let folder = to.to_str().context("its name is not valid text")?.into();
+            open_backup(client, &backup).await?;
+            let request = Request::ExtractBackup {
+                udid: backup.udid.clone(),
+                id: backup.id,
+                wanted,
+                folder,
+            };
+            client.call(request).await?;
+            let state = backup_done(socket, &backup.udid, json).await?;
+            let end = state.ended.get(&backup.udid).context("it was stopped")?;
+            if json {
+                print_json(end)?;
+            } else if let Some(folder) = &end.folder {
+                println!("{}", printable(folder));
+            }
+            if let Some(problem) = &end.problem {
+                anyhow::bail!("{}", printable(problem));
+            }
+        }
+        BackupCommand::Close => {
+            client.call(Request::CloseBackup).await?;
+        }
         BackupCommand::Stop => {
             client.call(Request::StopBackup).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn open_backup(client: &mut Client, backup: &Backup) -> anyhow::Result<BackupContents> {
+    let request = |password| Request::OpenBackup {
+        udid: backup.udid.clone(),
+        id: backup.id.clone(),
+        password,
+    };
+    let reply = match client.call(request(None)).await {
+        Err(ClientError::Refused(failure)) if failure.code == ErrorCode::NeedsPassword => {
+            let password = tokio::task::spawn_blocking(|| ask_password(false)).await??;
+            client.call(request(Some(Hidden(password)))).await?
+        }
+        reply => reply?,
+    };
+    let Reply::BackupContents(about) = reply else {
+        anyhow::bail!(UNEXPECTED);
+    };
+    Ok(about)
+}
+
+fn print_contents(about: &BackupContents) {
+    for kind in &about.kinds {
+        let name = match kind {
+            PersonalKind::Contacts => "contacts",
+            PersonalKind::Events => "calendar",
+            PersonalKind::Calls => "calls",
+            PersonalKind::Messages => "messages",
+            PersonalKind::Memos => "memos",
+            PersonalKind::Notes => "notes",
+        };
+        println!("{name}");
+    }
+    println!("{} apps", about.apps.len());
+    for domain in &about.domains {
+        let size = size(domain.bytes);
+        println!(
+            "{size:>10}  {:>7} files  {}",
+            domain.files,
+            printable(&domain.name)
+        );
+    }
+}
+
+async fn show_items(
+    client: &mut Client,
+    backup: &Backup,
+    of: &ItemsOf,
+    json: bool,
+) -> anyhow::Result<()> {
+    let mut offset = 0;
+    loop {
+        let request = Request::BackupItems {
+            udid: backup.udid.clone(),
+            id: backup.id.clone(),
+            of: of.clone(),
+            offset,
+            limit: 500,
+        };
+        let Reply::BackupItems(page) = client.call(request).await? else {
+            anyhow::bail!(UNEXPECTED);
+        };
+        let lines = item_lines(&page.items);
+        offset += lines.len();
+        if json {
+            // One page in each line, because there can be very many.
+            println!("{}", serde_json::to_string(&page.items)?);
+        } else {
+            lines.iter().for_each(|line| println!("{line}"));
+        }
+        if !page.more || lines.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+fn item_lines(items: &BackupItems) -> Vec<String> {
+    let values = |values: &[personal::Labelled]| -> String {
+        values.iter().map(|v| format!("  {}", v.value)).collect()
+    };
+    let lines: Vec<String> = match items {
+        BackupItems::Contacts(all) => all
+            .iter()
+            .map(|c| format!("{}{}{}", c.name(), values(&c.phones), values(&c.emails)))
+            .collect(),
+        BackupItems::Events(all) => all
+            .iter()
+            .map(|e| format!("{}  {}  {}", date(e.start), e.title, e.place))
+            .collect(),
+        BackupItems::Calls(all) => all
+            .iter()
+            .map(|c| {
+                let way = match (c.outgoing, c.answered) {
+                    (true, _) => "to",
+                    (false, true) => "from",
+                    (false, false) => "missed from",
+                };
+                format!(
+                    "{}  {way} {} {}  {} s",
+                    date(c.at),
+                    c.number,
+                    c.name,
+                    c.seconds
+                )
+            })
+            .collect(),
+        BackupItems::Chats(all) => all
+            .iter()
+            .map(|c| {
+                let who = c.members.join(", ");
+                format!(
+                    "{:>6}  {}  {} messages  {} {who}",
+                    c.id,
+                    date(c.last),
+                    c.messages,
+                    c.name
+                )
+            })
+            .collect(),
+        BackupItems::Messages(all) => all
+            .iter()
+            .map(|m| {
+                let from = if m.own { "me" } else { &m.from };
+                let files: String = m
+                    .attachments
+                    .iter()
+                    .map(|a| format!(" [{}]", a.name))
+                    .collect();
+                format!("{}  {from}: {}{files}", date(m.at), m.text)
+            })
+            .collect(),
+        BackupItems::Memos(all) => all
+            .iter()
+            .map(|m| format!("{}  {} s  {}", date(m.at), m.seconds, m.title))
+            .collect(),
+        BackupItems::Notes(all) => all
+            .iter()
+            .map(|n| {
+                let locked = if n.locked { "  (locked)" } else { "" };
+                format!("{}  {}/{}{locked}", date(n.changed), n.folder, n.title)
+            })
+            .collect(),
+        BackupItems::Files(all) => all
+            .iter()
+            .map(|f| match f.kind {
+                Kind::Folder => format!("{:>10}  {}/", "", f.name),
+                _ => format!("{:>10}  {}", size(f.size), f.name),
+            })
+            .collect(),
+    };
+    lines
+        .iter()
+        .map(|line| printable(line).to_string())
+        .collect()
 }
 
 /// Waits for the end of the task, which has to have worked.

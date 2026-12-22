@@ -22,6 +22,7 @@ use rusqlite::{Connection, OpenFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
+use crate::contents::property_list;
 use crate::copy::{CopyError, hash_in};
 use crate::replica::sync_dir;
 
@@ -763,8 +764,8 @@ fn structure(data: &Dir) -> Result<bool, BackupError> {
             }
             text => text?,
         };
-        plist::from_bytes(&text)
-            .map_err(|_| BackupError::Incomplete("one of its lists cannot be read"))
+        let list = property_list(&text).and_then(plist::Value::into_dictionary);
+        list.ok_or(BackupError::Incomplete("one of its lists cannot be read"))
     };
     let status = read("Status.plist")?;
     if status.get("SnapshotState").and_then(|v| v.as_string()) != Some("finished") {

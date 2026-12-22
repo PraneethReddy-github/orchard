@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,9 +10,13 @@ use orchard_core::archive::PRIVATE;
 use orchard_core::backup::{
     About, Attempt, Backup, BackupDifference, BackupError, MARKER, Vault, free_bytes,
 };
+use orchard_core::contents::{Contents, ContentsError};
 use orchard_core::device::{DeviceBus, Facts, Trust};
+use orchard_core::extract::{ExtractError, Extraction, Wanted};
+use orchard_core::personal::{self, Messages, PersonalKind};
 use orchard_core::protocol::{
-    BackupEnd, BackupFolder, BackupStep, BackupTask, BackupWork, BackupsState, ErrorCode, Failure,
+    BackupContents, BackupEnd, BackupFolder, BackupItems, BackupPage, BackupStep, BackupTask,
+    BackupWork, BackupsState, ErrorCode, Failure, ItemsOf, StoredFile,
 };
 use orchard_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -20,6 +24,7 @@ use tokio::runtime::Handle;
 
 use crate::hub::{Hub, lock, now, space_of, storage};
 use crate::importer::usable_folder;
+use crate::keeper::page;
 
 /// Between looks at the folder and at what is due.
 const PAUSE: Duration = Duration::from_secs(60);
@@ -27,6 +32,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 /// make the device ask for its passcode.
 const AGAIN: Duration = Duration::from_secs(6 * 60 * 60);
 const PROGRESS: Duration = Duration::from_millis(250);
+/// An open backup keeps decrypted data in memory.
+const UNUSED: Duration = Duration::from_secs(10 * 60);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Where the chosen folder is kept in the store.
 const PLACE: &str = "backup_folder";
@@ -62,6 +69,9 @@ pub struct Backups {
     store: Arc<Mutex<Store>>,
     scratch: PathBuf,
     inner: Mutex<Inner>,
+    open: Mutex<Option<Open>>,
+    /// Counts how often it was closed, also while it was being opened.
+    closed: AtomicU64,
 }
 
 /// Tells how far a task is.
@@ -71,7 +81,13 @@ type Tell<'a> = &'a (dyn Fn(BackupStep, u64, Option<u8>) + Send + Sync);
 type Found = (u64, Place, Result<(Vec<Backup>, u64), BackupError>);
 
 /// A task that worked can still have found a problem.
-type Done = Result<Option<String>, BackupError>;
+#[derive(Default)]
+struct Outcome {
+    problem: Option<String>,
+    folder: Option<String>,
+}
+
+type Done = Result<Outcome, BackupError>;
 
 impl Backups {
     /// `scratch` is a folder that nothing else uses.
@@ -92,6 +108,8 @@ impl Backups {
             store,
             scratch,
             inner: Mutex::new(inner),
+            open: Mutex::default(),
+            closed: AtomicU64::new(0),
         }))
     }
 
@@ -102,6 +120,7 @@ impl Backups {
             let backups = self.clone();
             // A drive in the network can take its time.
             let _ = tokio::task::spawn_blocking(move || {
+                backups.close_unused();
                 backups.look();
                 backups.begin_due();
             })
@@ -164,6 +183,7 @@ impl Backups {
             inner.place = Some(place);
             inner.made = Vec::new();
         }
+        self.close();
         self.look();
         Ok(())
     }
@@ -214,7 +234,7 @@ impl Backups {
         {
             tracing::warn!(%error, "old backups could not be removed");
         }
-        Ok(None)
+        Ok(Outcome::default())
     }
 
     fn receive(
@@ -257,10 +277,13 @@ impl Backups {
             };
             let found = vault.check(&backup.udid, &backup.id, &mut progress, stop)?;
             let damaged = found.changed.len() + found.missing.len() + found.unreadable.len();
-            Ok(match damaged {
-                0 => None,
-                1 => Some("One file is missing or damaged.".into()),
-                damaged => Some(format!("{damaged} files are missing or damaged.")),
+            Ok(Outcome {
+                problem: match damaged {
+                    0 => None,
+                    1 => Some("One file is missing or damaged.".into()),
+                    damaged => Some(format!("{damaged} files are missing or damaged.")),
+                },
+                folder: None,
             })
         })
     }
@@ -270,7 +293,9 @@ impl Backups {
         let backup = self.known(udid, id)?;
         let task = task(udid, BackupWork::Remove, Some(id));
         self.spawn(task, backup.device, move |_, _| {
-            vault.remove(&backup.udid, &backup.id).map(|()| None)
+            vault
+                .remove(&backup.udid, &backup.id)
+                .map(|()| Outcome::default())
         })
     }
 
@@ -328,7 +353,7 @@ impl Backups {
                 .protect_backups(&udid, &password, on, &backups.scratch);
             let done = Handle::current().block_on(asked);
             let _ = std::fs::remove_dir_all(&backups.scratch);
-            done.map(|()| None)
+            done.map(|()| Outcome::default())
         })
     }
 
@@ -372,26 +397,31 @@ impl Backups {
             };
             // A bug in one task must not keep all others from running.
             let run = std::panic::AssertUnwindSafe(|| work(&stop, &tell));
-            let problem = match std::panic::catch_unwind(run) {
-                Ok(Ok(problem)) => Some(problem),
+            let problem = |text| Outcome {
+                problem: Some(text),
+                folder: None,
+            };
+            let outcome = match std::panic::catch_unwind(run) {
+                Ok(Ok(outcome)) => Some(outcome),
                 Ok(Err(BackupError::Stopped)) => None,
                 Ok(Err(error)) => {
                     tracing::warn!(%error, ?kind, "a task for backups failed");
-                    Some(Some(sentence(&error)))
+                    Some(problem(sentence(&error)))
                 }
-                Err(_) => Some(Some("Something went wrong inside the service.".into())),
+                Err(_) => Some(problem("Something went wrong inside the service.".into())),
             };
             // Before the task ends, so that nobody sees an end without its backup.
             let found = backups.read();
             let mut inner = lock(&backups.inner);
             inner.take(found);
             inner.task = None;
-            if let Some(problem) = problem {
+            if let Some(Outcome { problem, folder }) = outcome {
                 let end = BackupEnd {
                     work: kind,
                     at: now(),
                     device,
                     problem,
+                    folder,
                 };
                 inner.ended.insert(udid, end);
             }
@@ -433,6 +463,7 @@ impl Backups {
                 at: now(),
                 device: device.unwrap_or_default(),
                 problem: Some(failure.message),
+                folder: None,
             };
             let mut inner = lock(&self.inner);
             inner.ended.insert(due.udid.clone(), end);
@@ -543,6 +574,324 @@ impl Inner {
     }
 }
 
+/// The one backup that somebody looks into.
+struct Open {
+    udid: String,
+    id: String,
+    contents: Arc<Contents>,
+    about: BackupContents,
+    /// What was read of it already, because every page would need it again.
+    read: HashMap<PersonalKind, Arc<BackupItems>>,
+    messages: Option<Arc<Mutex<Messages>>>,
+    used: Instant,
+}
+
+/// Longer texts are cut before they are shown.
+const LONGEST: usize = 20_000;
+/// shortcut: more domains than this are not shown, read them in pages if a device has more.
+const DOMAINS: usize = 2_000;
+
+impl Backups {
+    /// Opens a backup, or tells about the one that is open already.
+    pub fn open(
+        &self,
+        udid: &str,
+        id: &str,
+        password: Option<&str>,
+    ) -> Result<BackupContents, Failure> {
+        let backup = self.known(udid, id)?;
+        if password.is_none()
+            && let Ok(about) = self.with_open(udid, id, |open| open.about.clone())
+        {
+            return Ok(about);
+        }
+        let closed = self.closed.load(Ordering::SeqCst);
+        let folder = self.vault()?.folder(udid, id).map_err(|e| refused(&e))?;
+        let contents = Contents::open(&folder.join(&backup.udid), password).map_err(unreadable)?;
+        let mut domains = contents.domains().map_err(unreadable)?;
+        domains.truncate(DOMAINS);
+        let mut apps = contents.apps.clone();
+        apps.sort_unstable();
+        apps.truncate(DOMAINS);
+        let about = BackupContents {
+            kinds: personal::kinds(&contents).map_err(unreadable)?,
+            apps,
+            domains,
+        };
+        let mut open = lock(&self.open);
+        // Nobody waits for it any more.
+        if self.closed.load(Ordering::SeqCst) != closed {
+            return Err(was_closed());
+        }
+        *open = Some(Open {
+            udid: udid.into(),
+            id: id.into(),
+            contents: Arc::new(contents),
+            about: about.clone(),
+            read: HashMap::new(),
+            messages: None,
+            used: Instant::now(),
+        });
+        Ok(about)
+    }
+
+    pub fn close(&self) {
+        let mut open = lock(&self.open);
+        self.closed.fetch_add(1, Ordering::SeqCst);
+        *open = None;
+    }
+
+    fn close_unused(&self) {
+        lock(&self.open).take_if(|open| open.used.elapsed() >= UNUSED);
+    }
+
+    fn with_open<T>(
+        &self,
+        udid: &str,
+        id: &str,
+        use_it: impl FnOnce(&mut Open) -> T,
+    ) -> Result<T, Failure> {
+        let mut open = lock(&self.open);
+        let wanted = open.as_mut().filter(|o| o.udid == udid && o.id == id);
+        let open = wanted.ok_or_else(was_closed)?;
+        open.used = Instant::now();
+        Ok(use_it(open))
+    }
+
+    pub fn items(
+        &self,
+        udid: &str,
+        id: &str,
+        of: &ItemsOf,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BackupPage, Failure> {
+        self.known(udid, id)?;
+        let contents = self.with_open(udid, id, |open| open.contents.clone())?;
+        let (items, more) = match of {
+            ItemsOf::Personal { kind } => {
+                let all = self.read_kind(udid, id, &contents, *kind)?;
+                part(&all, offset, limit)
+            }
+            ItemsOf::Chat { chat } => {
+                let messages = self.messages(udid, id, &contents)?;
+                let limit = limit.min(500);
+                let found = lock(&messages).messages(*chat, offset, limit + 1);
+                let (found, more) = page(found.map_err(unreadable)?.into_iter().map(cut), limit);
+                (BackupItems::Messages(found), more)
+            }
+            ItemsOf::Folder { domain, path } => {
+                let limit = limit.min(500);
+                let found = contents.folder(domain, path, offset, limit);
+                let (found, more) = found.map_err(unreadable)?;
+                let count = found.len();
+                let files = found.into_iter().map(|stored| StoredFile {
+                    name: stored.path.rsplit('/').next().unwrap_or_default().into(),
+                    kind: stored.kind,
+                    size: stored.size,
+                    modified: stored.modified,
+                });
+                let (files, left) = page(files, count);
+                (BackupItems::Files(files), more || left)
+            }
+        };
+        Ok(BackupPage { items, more })
+    }
+
+    /// Without holding the lock while it reads, because a large list takes a while.
+    fn read_kind(
+        &self,
+        udid: &str,
+        id: &str,
+        contents: &Contents,
+        kind: PersonalKind,
+    ) -> Result<Arc<BackupItems>, Failure> {
+        if let Some(known) = self.with_open(udid, id, |open| open.read.get(&kind).cloned())? {
+            return Ok(known);
+        }
+        let read = match kind {
+            PersonalKind::Contacts => personal::contacts(contents).map(BackupItems::Contacts),
+            PersonalKind::Events => personal::events(contents).map(BackupItems::Events),
+            PersonalKind::Calls => personal::calls(contents).map(BackupItems::Calls),
+            PersonalKind::Memos => personal::memos(contents).map(BackupItems::Memos),
+            PersonalKind::Notes => personal::notes(contents).map(BackupItems::Notes),
+            PersonalKind::Messages => {
+                let messages = self.messages(udid, id, contents)?;
+                let chats = lock(&messages).chats();
+                chats.map(BackupItems::Chats)
+            }
+        };
+        let read = Arc::new(read.map_err(unreadable)?);
+        self.with_open(udid, id, |open| open.read.insert(kind, read.clone()))?;
+        Ok(read)
+    }
+
+    fn messages(
+        &self,
+        udid: &str,
+        id: &str,
+        contents: &Contents,
+    ) -> Result<Arc<Mutex<Messages>>, Failure> {
+        if let Some(open) = self.with_open(udid, id, |open| open.messages.clone())? {
+            return Ok(open);
+        }
+        let messages = Messages::open(contents).map_err(unreadable)?;
+        let messages = Arc::new(Mutex::new(messages));
+        self.with_open(udid, id, |open| open.messages = Some(messages.clone()))?;
+        Ok(messages)
+    }
+
+    /// Copies something into a new folder. It goes on after this returns.
+    pub fn extract(
+        self: &Arc<Self>,
+        udid: &str,
+        id: &str,
+        wanted: Wanted,
+        folder: &str,
+    ) -> Result<(), Failure> {
+        let backup = self.known(udid, id)?;
+        let contents = self.with_open(udid, id, |open| open.contents.clone())?;
+        let to = usable_folder(folder).map_err(|reason| Failure {
+            code: ErrorCode::ArchiveUnavailable,
+            message: format!("This folder cannot be used: {reason}."),
+        })?;
+        let made = chrono::DateTime::from_timestamp_millis(backup.started).unwrap_or_default();
+        let made = made.with_timezone(&chrono::Local).format("%Y-%m-%d");
+        let name = format!("{} {made}", backup.device);
+        let task = task(udid, BackupWork::Extract, Some(id));
+        self.spawn(task, backup.device, move |stop, tell| {
+            let extraction = match Extraction::begin(&contents, &wanted, &to, &name) {
+                Ok(extraction) => extraction,
+                Err(error) => return failed(&error, None),
+            };
+            let folder = extraction.folder().to_string_lossy().into_owned();
+            let (bytes, mut read) = (extraction.bytes, 0_u64);
+            let mut progress = |more| {
+                read += more;
+                let percent = (read * 100).checked_div(bytes).unwrap_or(100).min(100);
+                tell(BackupStep::Receiving, read, u8::try_from(percent).ok());
+            };
+            match extraction.run(&contents, &mut progress, stop) {
+                Ok(done) => Ok(Outcome {
+                    problem: match done.missing {
+                        0 => None,
+                        1 => Some("One item could not be read and was left out.".into()),
+                        n => Some(format!("{n} items could not be read and were left out.")),
+                    },
+                    folder: Some(folder),
+                }),
+                Err(error) => failed(&error, Some(folder)),
+            }
+        })
+    }
+}
+
+fn failed(error: &ExtractError, folder: Option<String>) -> Done {
+    if matches!(error, ExtractError::Contents(ContentsError::Stopped)) {
+        return Err(BackupError::Stopped);
+    }
+    Ok(Outcome {
+        problem: Some(sentence(error)),
+        folder,
+    })
+}
+
+fn was_closed() -> Failure {
+    Failure {
+        code: ErrorCode::NeedsPassword,
+        message: "The backup was closed. Open it again.".into(),
+    }
+}
+
+fn unreadable(error: ContentsError) -> Failure {
+    Failure {
+        code: match error {
+            ContentsError::NeedsPassword => ErrorCode::NeedsPassword,
+            ContentsError::WrongPassword => ErrorCode::WrongPassword,
+            _ => ErrorCode::ArchiveUnavailable,
+        },
+        message: sentence(&error),
+    }
+}
+
+/// Makes one item short enough to be shown.
+trait Cut {
+    fn texts(&mut self) -> Vec<&mut String>;
+}
+
+fn cut<T: Cut>(mut item: T) -> T {
+    for text in item.texts() {
+        if let Some((end, _)) = text.char_indices().nth(LONGEST) {
+            text.truncate(end);
+            text.push('…');
+        }
+    }
+    item
+}
+
+impl Cut for personal::Contact {
+    fn texts(&mut self) -> Vec<&mut String> {
+        vec![&mut self.note]
+    }
+}
+
+impl Cut for personal::Event {
+    fn texts(&mut self) -> Vec<&mut String> {
+        vec![&mut self.note]
+    }
+}
+
+impl Cut for personal::Message {
+    fn texts(&mut self) -> Vec<&mut String> {
+        vec![&mut self.text]
+    }
+}
+
+impl Cut for personal::Note {
+    fn texts(&mut self) -> Vec<&mut String> {
+        self.text.iter_mut().collect()
+    }
+}
+
+impl Cut for personal::Call {
+    fn texts(&mut self) -> Vec<&mut String> {
+        Vec::new()
+    }
+}
+
+impl Cut for personal::Chat {
+    fn texts(&mut self) -> Vec<&mut String> {
+        Vec::new()
+    }
+}
+
+impl Cut for personal::Memo {
+    fn texts(&mut self) -> Vec<&mut String> {
+        Vec::new()
+    }
+}
+
+fn part(all: &BackupItems, offset: usize, limit: usize) -> (BackupItems, bool) {
+    fn of<T: Cut + Clone + Serialize>(all: &[T], offset: usize, limit: usize) -> (Vec<T>, bool) {
+        page(all.iter().skip(offset).cloned().map(cut), limit)
+    }
+    macro_rules! parts {
+        ($($kind:ident),*) => {
+            match all {
+                $(BackupItems::$kind(all) => {
+                    let (found, more) = of(all, offset, limit);
+                    (BackupItems::$kind(found), more)
+                })*
+                // Read from the backup in pages instead.
+                BackupItems::Messages(_) | BackupItems::Files(_) => {
+                    (BackupItems::Files(Vec::new()), false)
+                }
+            }
+        };
+    }
+    parts!(Contacts, Events, Calls, Chats, Memos, Notes)
+}
+
 fn task(udid: &str, work: BackupWork, backup: Option<&str>) -> BackupTask {
     BackupTask {
         udid: udid.into(),
@@ -568,7 +917,7 @@ fn refused(error: &BackupError) -> Failure {
     }
 }
 
-fn sentence(error: &BackupError) -> String {
+fn sentence(error: &dyn std::fmt::Display) -> String {
     let text = error.to_string();
     let mut letters = text.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());

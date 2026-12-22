@@ -6,4 +6,6 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 (cd apps/desktop && npx vite build --logLevel warn)
 cargo build --locked --quiet -j8 --target-dir target/ui -p orchard-desktop -p orchard-service \
   --features orchard-desktop/custom-protocol,orchard-service/simulation
+cargo build --locked --quiet -j8 --target-dir target/ui -p orchard-core --example test_backup \
+  --features orchard-core/fixture
 exec node tools/ui/scenes.mjs "$@"' sh "$@"

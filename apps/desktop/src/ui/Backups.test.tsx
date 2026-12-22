@@ -162,7 +162,7 @@ test('asks the device again after a task that was too quick to be seen', async (
   const { rerender } = show({})
   await screen.findByRole('button', { name: 'Set a password…' })
   calls.answer = () => ({ kind: 'backup_encryption', data: true })
-  const end = { work: 'protect', at: 5, device: 'x', problem: null } as const
+  const end = { work: 'protect', at: 5, device: 'x', problem: null, folder: null } as const
   rerender(page({ ended: { [udid]: end } }))
   expect(await screen.findByText('New backups of this device are encrypted.')).toBeTruthy()
 })
@@ -182,7 +182,13 @@ test('shows a running backup with a way to stop it, and why the last one failed'
   await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
   expect(sent('stop_backup')).toHaveLength(1)
   unmount()
-  const end = { work: 'make', at: 1, device: 'x', problem: 'The device is no longer connected.' }
+  const end = {
+    work: 'make',
+    at: 1,
+    device: 'x',
+    problem: 'The device is no longer connected.',
+    folder: null,
+  }
   show({ ended: { [udid]: end } } as Partial<BackupsState>)
   expect(screen.getByRole('alert').textContent).toBe('The device is no longer connected.')
 })

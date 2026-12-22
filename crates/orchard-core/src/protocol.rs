@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize};
 use crate::backup::{Backup, BackupDifference};
 use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
+use crate::contents::{Domain, Kind};
 use crate::convert::Quality;
 use crate::copy::OnConflict;
 use crate::device::{Facts, Link, SharingApp, Trust};
 use crate::explore::{Bookmark, ExplorerState, FileDetails, FilePlace, Listing, Match};
+use crate::extract::Wanted;
+use crate::personal::{self, PersonalKind};
 use crate::replica::{Displaced, Ended, Totals};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
@@ -81,6 +84,29 @@ pub enum Request {
         #[cfg_attr(test, ts(as = "String"))]
         password: Hidden,
         on: bool,
+    },
+    /// Looks into a backup. It stays open for the next requests until it is not used for some
+    /// minutes. Without a password it only opens what is not encrypted, or open already.
+    OpenBackup {
+        udid: String,
+        id: String,
+        #[cfg_attr(test, ts(as = "Option<String>"))]
+        password: Option<Hidden>,
+    },
+    CloseBackup,
+    BackupItems {
+        udid: String,
+        id: String,
+        of: ItemsOf,
+        offset: usize,
+        limit: usize,
+    },
+    /// Copies something out of a backup into a new folder below this one.
+    ExtractBackup {
+        udid: String,
+        id: String,
+        wanted: Wanted,
+        folder: String,
     },
     /// Reads the device's media list again.
     Scan {
@@ -477,6 +503,8 @@ pub enum Reply {
     Diagnosis(Vec<Check>),
     BackupDifference(BackupDifference),
     BackupEncryption(bool),
+    BackupContents(BackupContents),
+    BackupItems(BackupPage),
     Outline(Outline),
     Assets {
         revision: u64,
@@ -540,6 +568,8 @@ pub enum ErrorCode {
     UnknownClip,
     ClipboardUnavailable,
     ArchiveUnavailable,
+    NeedsPassword,
+    WrongPassword,
     /// Possible, but the person should know what the message says.
     NeedsConfirmation,
     Busy,
@@ -658,6 +688,77 @@ pub enum BackupWork {
     Remove,
     Protect,
     Unprotect,
+    Extract,
+}
+
+/// What somebody wants to see of an open backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum ItemsOf {
+    /// For messages these are the conversations.
+    Personal {
+        kind: PersonalKind,
+    },
+    /// The messages of a conversation, newest first.
+    Chat {
+        chat: i64,
+    },
+    Folder {
+        domain: String,
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupContents {
+    /// The personal data that it holds.
+    pub kinds: Vec<PersonalKind>,
+    /// Identifiers of the apps that were installed.
+    pub apps: Vec<String>,
+    /// What takes room, the largest first.
+    pub domains: Vec<Domain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BackupPage {
+    pub items: BackupItems,
+    pub more: bool,
+}
+
+/// Long texts are cut in these, but not when they are extracted.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", content = "items", rename_all = "snake_case")]
+pub enum BackupItems {
+    Contacts(Vec<personal::Contact>),
+    Events(Vec<personal::Event>),
+    Calls(Vec<personal::Call>),
+    Chats(Vec<personal::Chat>),
+    Messages(Vec<personal::Message>),
+    Memos(Vec<personal::Memo>),
+    Notes(Vec<personal::Note>),
+    Files(Vec<StoredFile>),
+}
+
+/// They are private, so a log must not get them by accident.
+impl std::fmt::Debug for BackupItems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("items of a backup")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct StoredFile {
+    pub name: String,
+    #[cfg_attr(test, ts(as = "crate::contents::Kind"))]
+    pub kind: Kind,
+    pub size: u64,
+    /// Unix milliseconds.
+    pub modified: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -665,7 +766,7 @@ pub enum BackupWork {
 pub struct BackupTask {
     pub udid: String,
     pub work: BackupWork,
-    /// The backup that is checked.
+    /// The backup that is checked, deleted or read.
     pub backup: Option<String>,
     pub step: BackupStep,
     pub bytes: u64,
@@ -695,6 +796,8 @@ pub struct BackupEnd {
     pub device: String,
     /// Why it did not work. Stopping it is no problem.
     pub problem: Option<String>,
+    /// The new folder with what was extracted.
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

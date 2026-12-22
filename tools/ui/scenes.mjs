@@ -555,6 +555,63 @@ const scenes = {
     await app.shoot("backups-1366-dark");
   },
 
+  async inside({ start }) {
+    const app = await start({
+      devices: [{ ...phone, backup: "device", chunk_delay_ms: 0 }],
+      size: small,
+      files: { "drive/letter.txt": "not a backup", "out/other.txt": "stays" },
+    });
+    const device = join(app.home, "device");
+    execFileSync("target/ui/debug/examples/test_backup", [device, "secret"]);
+    await app.cli("backup", "folder", join(app.home, "drive"));
+    const create = await app.cli("backup", "create", "--confirm");
+    assert.equal(create.code, 0, create.out);
+    const { id } = (await app.request("snapshot")).data.backups.made[0];
+    await app.click("Storage");
+    await app.click("Look inside…");
+    await app.sees("This backup is encrypted.");
+    for (const key of [..."wrong", ENTER]) await app.press(key);
+    await app.sees("The password is wrong.");
+    await app.shoot("inside-locked-1366-light");
+    await app.run(`document.querySelector('.inside input').select()`);
+    for (const key of [..."secret", ENTER]) await app.press(key);
+    await app.sees("Bakery Lindholm");
+    await app.shoot("inside-contacts-1366-light");
+    await app.click("Calendar");
+    await app.sees("Boat trip");
+    await app.click("Messages");
+    await app.click("+33600000001");
+    await app.sees("I bring the jackets");
+    await app.shoot("inside-messages-1366-light");
+    await app.click("Notes");
+    await app.sees("Locked with a password of its own.");
+    await app.click("Apps and files");
+    await app.sees("1 app was installed.");
+    await app.shoot("inside-places-1366-light");
+    // The window for choosing a folder belongs to the desktop, so this goes past it.
+    await app.request("extract_backup", {
+      udid: phone.udid,
+      id,
+      wanted: { what: "personal", kind: "messages" },
+      folder: join(app.home, "out"),
+    });
+    await app.sees("Saved in ");
+    await app.shoot("inside-saved-1366-light");
+    const [folder] = (await readdir(join(app.home, "out"))).filter(
+      (name) => name !== "other.txt",
+    );
+    const picture = "Boat crew attachments/pier.jpg";
+    const copy = await readFile(join(app.home, "out", folder, picture), "utf8");
+    assert.equal(copy, "picture");
+    const calls = await app.cli("backup", "show", id, "calls");
+    assert.match(calls.out, /missed from \+46800000/);
+    await app.click("Close");
+    await until("it is closed", async () => {
+      const reply = await app.cli("backup", "show", id, "calls");
+      return reply.code !== 0;
+    });
+  },
+
   async files({ start }) {
     const app = await start({
       devices: [{ ...phone, media: "phone", apps: "apps" }],

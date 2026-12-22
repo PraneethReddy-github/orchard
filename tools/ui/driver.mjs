@@ -135,6 +135,8 @@ export class App {
   cli(...args) {
     return new Promise((done, fail) => {
       const child = spawn(join(bin, "orchard"), args, { env: this.env });
+      // Nothing is typed, so a question for a password ends at once.
+      child.stdin.end();
       let out = "";
       child.stdout.on("data", (chunk) => (out += chunk));
       child.on("error", fail);

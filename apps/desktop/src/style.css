@@ -1554,6 +1554,118 @@ dialog.wide {
   max-width: 90vw;
 }
 
+dialog.inside {
+  width: min(60rem, 100vw - 3rem);
+  max-width: none;
+}
+
+.inside button.plain {
+  border-color: transparent;
+  background: none;
+}
+
+.inside button.plain:hover {
+  background: color-mix(in oklch, var(--ink) 7%, transparent);
+}
+
+.inside .secret-fields {
+  max-width: 20rem;
+}
+
+.inside .row > button.plain {
+  padding-inline: 0.375rem;
+  margin-inline-start: -0.375rem;
+}
+
+.inside .split-view {
+  display: grid;
+  grid-template-columns: 11rem 1fr;
+  gap: 1.25rem;
+  height: min(32rem, 100vh - 18rem);
+  margin-block: 1rem;
+}
+
+.inside nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  overflow: auto;
+}
+
+.inside nav button {
+  text-align: start;
+  padding: 0.375rem 0.625rem;
+}
+
+.inside nav button[aria-current='true'] {
+  background: color-mix(in oklch, var(--accent) 14%, transparent);
+  font-weight: 600;
+}
+
+.inside .part {
+  overflow: auto;
+  min-width: 0;
+}
+
+.inside .part-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  position: sticky;
+  top: 0;
+  padding-bottom: 0.5rem;
+  background: var(--sheet);
+}
+
+.inside .part-head h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.inside .part ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inside .part li {
+  display: grid;
+  gap: 0.125rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.inside .part li.row {
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 1rem;
+}
+
+.inside .part li.row > button.plain {
+  justify-self: start;
+  text-align: start;
+}
+
+.inside .part li.own {
+  padding-inline-start: 2.5rem;
+}
+
+.inside .written {
+  margin: 0;
+  max-width: none;
+  white-space: pre-wrap;
+}
+
+.inside .fact,
+.inside .row > button.plain {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 dialog::backdrop {
   background: rgb(0 0 0 / 35%);
 }

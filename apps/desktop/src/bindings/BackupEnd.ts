@@ -13,4 +13,8 @@ device: string,
 /**
  * Why it did not work. Stopping it is no problem.
  */
-problem: string | null, };
+problem: string | null, 
+/**
+ * The new folder with what was extracted.
+ */
+folder: string | null, };
