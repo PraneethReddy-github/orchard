@@ -8,6 +8,22 @@ image=localhost/orchard-dev:$(sha256sum "$root/tools/dev/Containerfile" | cut -c
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/orchard-dev
 mkdir -p "$cache/registry" "$cache/git" "$cache/npm"
 podman image exists "$image" || podman build -t "$image" -f "$root/tools/dev/Containerfile" "$root/tools/dev"
+
+# Cargo never removes old build output. A folder that outgrew the limit is built anew, but
+# only while nothing else is building. The lock is held until the container ends.
+limit_mb=${ORCHARD_TARGET_MB:-12000}
+mkdir -p "$root/target"
+exec 9>"$root/target/.lock"
+if flock -n -x 9; then
+  for folder in "$root"/target/*/; do
+    [ -d "$folder" ] || continue
+    if [ "$(du -sxm "$folder" | cut -f1)" -gt "$limit_mb" ]; then
+      echo "removing $folder, which is larger than $limit_mb MB" >&2
+      rm -rf "$folder"
+    fi
+  done
+fi
+flock -s 9
 exec podman run --rm --init --userns=keep-id --security-opt label=disable \
   -v "$root:/work" -v "$cache/registry:/opt/cargo/registry" -v "$cache/git:/opt/cargo/git" \
   -v "$cache/npm:/npm" -e npm_config_cache=/npm -e HOME=/tmp -e CI=1 \

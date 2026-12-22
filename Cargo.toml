@@ -34,6 +34,10 @@ all = { level = "deny", priority = -1 }
 [profile.dev]
 debug = "line-tables-only"
 
+# Traces through libraries are not needed, and their debug info makes every test program large.
+[profile.dev.package."*"]
+debug = false
+
 # Pairing generates RSA keys, which takes many seconds without optimization.
 [profile.dev.package.rsa]
 opt-level = 3
