@@ -15,6 +15,7 @@ use crate::explore::{Bookmark, ExplorerState, FileDetails, FilePlace, Listing, M
 use crate::extract::Wanted;
 use crate::personal::{self, PersonalKind};
 use crate::replica::{Displaced, Ended, Totals};
+use crate::restore::RestorePlan;
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
 };
@@ -100,6 +101,19 @@ pub enum Request {
         of: ItemsOf,
         offset: usize,
         limit: usize,
+    },
+    /// Looks whether a backup can go onto a connected device, without changing anything.
+    PlanRestore {
+        target: String,
+        udid: String,
+        id: String,
+        #[cfg_attr(test, ts(as = "Option<String>"))]
+        password: Option<Hidden>,
+    },
+    /// Does what was planned, once. Somebody has to type the name of the device for it.
+    RestoreBackup {
+        token: String,
+        name: String,
     },
     /// Copies something out of a backup into a new folder below this one.
     ExtractBackup {
@@ -505,6 +519,7 @@ pub enum Reply {
     BackupEncryption(bool),
     BackupContents(BackupContents),
     BackupItems(BackupPage),
+    RestorePlan(Box<RestorePlan>),
     Outline(Outline),
     Assets {
         revision: u64,
@@ -689,6 +704,7 @@ pub enum BackupWork {
     Protect,
     Unprotect,
     Extract,
+    Restore,
 }
 
 /// What somebody wants to see of an open backup.
@@ -784,6 +800,8 @@ pub enum BackupStep {
     Receiving,
     /// Reads what arrived.
     Checking,
+    /// The device gets a backup. This cannot be stopped.
+    Sending,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

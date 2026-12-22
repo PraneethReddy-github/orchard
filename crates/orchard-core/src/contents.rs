@@ -723,6 +723,9 @@ pub mod fixture {
         };
         std::fs::write(folder.join("Manifest.db"), list).unwrap();
         plist::to_file_binary(folder.join("Manifest.plist"), &manifest).unwrap();
+        let mut about = Dictionary::new();
+        about.insert("Product Type".into(), "iPhone17,1".into());
+        plist::to_file_binary(folder.join("Info.plist"), &about).unwrap();
         let mut status = Dictionary::new();
         status.insert("SnapshotState".into(), "finished".into());
         plist::to_file_binary(folder.join("Status.plist"), &status).unwrap();

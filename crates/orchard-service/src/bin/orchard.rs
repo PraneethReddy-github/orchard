@@ -221,6 +221,16 @@ enum BackupCommand {
         #[command(flatten)]
         of: Owner,
     },
+    /// Replace what is on a connected device by a backup. Shows first what that means, and then
+    /// asks for the name of the device. Works only in a terminal, never from a script.
+    Restore {
+        backup: String,
+        /// The device that gets the backup.
+        #[arg(long)]
+        to: String,
+        #[command(flatten)]
+        of: Owner,
+    },
     /// Close the backup that `show` or `extract` opened, and forget its keys.
     Close,
     /// Encrypt all backups of a device with a password, or stop that. Asks for the password,
@@ -1048,6 +1058,52 @@ async fn back_up(
                 anyhow::bail!("{}", printable(problem));
             }
         }
+        BackupCommand::Restore { backup, to, of } => {
+            use std::io::IsTerminal;
+            anyhow::ensure!(
+                std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                "a restore has to be confirmed by a person in a terminal"
+            );
+            let backup = of.find(&state.made, &backup)?;
+            let target = Chosen { device: Some(to) }.find(client).await?;
+            let password = if backup.encrypted {
+                let asked = tokio::task::spawn_blocking(|| ask_password(false));
+                Some(Hidden(asked.await??))
+            } else {
+                None
+            };
+            let request = Request::PlanRestore {
+                target: target.clone(),
+                udid: backup.udid,
+                id: backup.id,
+                password,
+            };
+            let Reply::RestorePlan(plan) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            for text in plan.problems.iter().chain(&plan.warnings) {
+                eprintln!("- {}", printable(text));
+            }
+            let token = plan.token.context("the restore is not possible")?;
+            eprintln!(
+                "This replaces the settings, messages and app data on “{0}” ({2}, {3})\n\
+                 by those of {1}. Whatever is newer on it can be lost.\n\
+                 Turn off Find My on it first, and leave it connected until it has started again.\n\
+                 It cannot be stopped once the device gets data. Type its name to go on: {0}",
+                printable(&plan.device),
+                date(plan.backup.started),
+                printable(&plan.model),
+                plan.masked_id
+            );
+            let name = tokio::task::spawn_blocking(|| {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map(|_| line)
+            });
+            let name = name.await??.trim().to_owned();
+            client.call(Request::RestoreBackup { token, name }).await?;
+            backup_ended(socket, &target, json).await?;
+            println!("The backup was sent. The device starts again and finishes by itself.");
+        }
         BackupCommand::Close => {
             client.call(Request::CloseBackup).await?;
         }
@@ -1239,6 +1295,12 @@ async fn backup_done(socket: &Path, udid: &str, json: bool) -> anyhow::Result<Ba
             (BackupStep::Receiving, Some(percent)) => format!("{percent} %, {}", size(task.bytes)),
             (BackupStep::Receiving, None) => size(task.bytes),
             (BackupStep::Checking, _) => format!("checking, {}", size(task.bytes)),
+            (BackupStep::Sending, _) => {
+                format!(
+                    "restoring, leave the device connected, {}",
+                    size(task.bytes)
+                )
+            }
         };
         if !json && text != last {
             eprintln!("{text}");

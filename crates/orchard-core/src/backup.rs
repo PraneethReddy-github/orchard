@@ -254,6 +254,48 @@ impl Vault {
         })
     }
 
+    /// A copy of a backup that a device may read and even change while it is restored. The
+    /// backup itself stays as it is. Remove it with `abandon`.
+    pub fn stage(&self, udid: &str, id: &str, stop: &AtomicBool) -> Result<Attempt, BackupError> {
+        let folder = self.backup(udid, id)?;
+        let device = self.root.open_dir(udid)?;
+        sweep(&device)?;
+        let name = format!("{PARTIAL}{:016x}", unique());
+        private_dir(&device, &name)?;
+        let linked = || {
+            let new = device.open_dir(&name)?;
+            private_dir(&new, udid)?;
+            let known = records(&folder)?;
+            let (from, to) = (folder.open_dir(udid)?, new.open_dir(udid)?);
+            match from.hard_link("Manifest.plist", &to, "Manifest.plist") {
+                Ok(()) => to.remove_file("Manifest.plist")?,
+                Err(error) if cannot_link(&error) => {
+                    // All of it is copied then.
+                    let needed: u64 = known.values().map(|known| known.size).sum();
+                    if free_bytes(&self.path)? < needed {
+                        return Err(BackupError::Io(io::ErrorKind::StorageFull.into()));
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+            link_all(&from, &to, &known, stop)
+        };
+        let failed = match linked() {
+            Ok(true) => {
+                return Ok(Attempt {
+                    root: self.path.join(udid).join(&name),
+                    udid: udid.into(),
+                    name,
+                    base: None,
+                });
+            }
+            Ok(false) => BackupError::Incomplete("one of its files is missing or damaged"),
+            Err(error) => error,
+        };
+        let _ = device.remove_dir_all(&name);
+        Err(failed)
+    }
+
     /// Checks what arrived, records it, and only then gives it its name.
     pub fn finish(
         &self,

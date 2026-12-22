@@ -321,10 +321,7 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::StartBackup { udid, confirmed } => {
             app.backups.start(&udid, confirmed).map(|()| Reply::Done)
         }
-        Request::StopBackup => {
-            app.backups.stop();
-            Ok(Reply::Done)
-        }
+        Request::StopBackup => app.backups.stop_asked().map(|()| Reply::Done),
         Request::CheckBackup { udid, id } => app.backups.check(&udid, &id).map(|()| Reply::Done),
         Request::RemoveBackup { udid, id } => app.backups.remove(&udid, &id).map(|()| Reply::Done),
         Request::CompareBackups { udid, old, new } => app
@@ -356,6 +353,18 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .backups
             .items(&udid, &id, &of, offset, limit)
             .map(Reply::BackupItems),
+        Request::PlanRestore {
+            target,
+            udid,
+            id,
+            password,
+        } => app
+            .backups
+            .plan_restore(&target, &udid, &id, password.map(|p| p.0))
+            .map(|plan| Reply::RestorePlan(Box::new(plan))),
+        Request::RestoreBackup { token, name } => {
+            app.backups.restore(&token, &name).map(|()| Reply::Done)
+        }
         Request::ExtractBackup {
             udid,
             id,

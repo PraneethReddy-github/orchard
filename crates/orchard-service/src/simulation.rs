@@ -279,6 +279,46 @@ impl DeviceBus for SimulatedBus {
         Ok(std::fs::write(folder.join("Manifest.plist"), list)?)
     }
 
+    /// Puts what it gets into a folder next to the one with its backup.
+    async fn restore(
+        &self,
+        udid: &str,
+        from: &Path,
+        source: &str,
+        password: Option<&str>,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        _stop: &AtomicBool,
+    ) -> Result<(), BackupError> {
+        let gone = |_| BackupError::Gone;
+        let folder = self
+            .folder(udid, |device| device.backup.clone())
+            .map_err(gone)?;
+        let media = self.media(udid, folder.clone());
+        let home = from.join(source);
+        let list = std::fs::read(home.join("Manifest.plist"))?;
+        let list = String::from_utf8_lossy(&list);
+        if list.contains("<true/>") && password != Some("secret") {
+            return Err(BackupError::Refused("the password is wrong".into()));
+        }
+        let to = folder.with_extension("restored");
+        std::fs::create_dir_all(&to)?;
+        let (mut bytes, mut waiting) = (0, vec![home]);
+        while let Some(inside) = waiting.pop() {
+            for entry in std::fs::read_dir(inside)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    waiting.push(entry.path());
+                    continue;
+                }
+                let delay = media.check().map_err(gone)?;
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                bytes += std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+                progress(bytes, None);
+            }
+        }
+        media.check().map(|_| ()).map_err(gone)
+    }
+
     /// Sends what differs from the files that are there, and then says that it is finished.
     async fn back_up(
         &self,

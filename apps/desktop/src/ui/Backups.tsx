@@ -13,6 +13,7 @@ import type { SettingsState } from '../settings'
 import { BackupProgress } from './BackupProgress'
 import { InsideBackup } from './InsideBackup'
 import { Problem } from './Problem'
+import { RestoreDialog } from './RestoreDialog'
 import { useRequests } from './useRequests'
 
 const KEEP = [1, 2, 3, 5, 10]
@@ -46,10 +47,21 @@ export function Backups(props: {
   const devices = ready.map((d) => ({
     udid: d.udid,
     name: d.facts?.name ?? '',
+    about: `${d.facts?.product_type ?? ''}, ${d.masked_id}`,
     isHere: true,
   }))
-  for (const { udid, device } of made) {
-    if (!devices.some((d) => d.udid === udid)) devices.push({ udid, name: device, isHere: false })
+  const others = made.map((b) => [b.udid, b.device] as const)
+  // One that got a backup starts again, and may have none of its own.
+  for (const [udid, end] of Object.entries(ended)) {
+    if (end.work === 'restore') others.push([udid, end.device])
+  }
+  if (task?.work === 'restore') {
+    const known = snapshot.remembered.find((d) => d.udid === task.udid)
+    others.push([task.udid, known?.name ?? ''])
+  }
+  for (const [udid, name] of others) {
+    if (!devices.some((d) => d.udid === udid))
+      devices.push({ udid, name, about: '', isHere: false })
   }
 
   return (
@@ -91,6 +103,7 @@ export function Backups(props: {
               {...device}
               isPlugged={snapshot.connected.some((d) => d.udid === device.udid)}
               made={made.filter((b) => b.udid === device.udid)}
+              targets={devices.filter((d) => d.isHere)}
               task={task?.udid === device.udid ? task : null}
               ended={ended[device.udid]}
               isBlocked={task !== null || folder.problem !== null}
@@ -160,15 +173,18 @@ function Device(props: {
   isHere: boolean
   isPlugged: boolean
   made: Backup[]
+  /** What can get a backup. */
+  targets: { udid: string; name: string; about: string }[]
   task: BackupTask | null
   ended: BackupEnd | undefined
   /** Something else runs, or the folder cannot be used. */
   isBlocked: boolean
 }) {
-  const { udid, name, isHere, isPlugged, made, task, ended, isBlocked } = props
+  const { udid, name, isHere, isPlugged, made, targets, task, ended, isBlocked } = props
   const { busy, failure, setFailure, send } = useRequests()
   const confirm = useRef<HTMLDialogElement>(null)
   const [inside, setInside] = useState<Backup>()
+  const [restored, setRestored] = useState<Backup>()
   const isQuestion = failure?.code === 'needs_confirmation'
 
   useEffect(() => {
@@ -186,6 +202,9 @@ function Device(props: {
         {!isHere && <p className="quiet">{t(isPlugged ? 'backups.shut' : 'backups.away')}</p>}
       </div>
       {!isQuestion && <Problem text={failure?.message ?? ended?.problem} />}
+      {ended?.work === 'restore' && ended.problem === null && (
+        <p role="status">{t('restore.done')}</p>
+      )}
       {task ? (
         <BackupProgress task={task} />
       ) : (
@@ -217,9 +236,25 @@ function Device(props: {
             onLook={() => {
               setInside(backup)
             }}
+            onRestore={
+              targets.length > 0
+                ? () => {
+                    setRestored(backup)
+                  }
+                : undefined
+            }
           />
         ))}
       </ul>
+      {restored && (
+        <RestoreDialog
+          backup={restored}
+          devices={targets}
+          onClose={() => {
+            setRestored(undefined)
+          }}
+        />
+      )}
       {inside && (
         <InsideBackup
           backup={inside}
@@ -263,8 +298,9 @@ function Made(props: {
   isKept: boolean
   isBlocked: boolean
   onLook: () => void
+  onRestore: (() => void) | undefined
 }) {
-  const { backup, before, isKept, isBlocked, onLook } = props
+  const { backup, before, isKept, isBlocked, onLook, onRestore } = props
   const { udid, id, checked, absent } = backup
   const { failure, setFailure, send } = useRequests()
   const [difference, setDifference] = useState<BackupDifference>()
@@ -345,6 +381,16 @@ function Made(props: {
             onClick={() => void compare(before.id)}
           >
             {t('backups.compare')}
+          </button>
+        )}
+        {onRestore && (
+          <button
+            className="inline"
+            aria-label={t('restore.of', { when })}
+            disabled={isBlocked}
+            onClick={onRestore}
+          >
+            {t('restore.open')}
           </button>
         )}
         {!isKept && (

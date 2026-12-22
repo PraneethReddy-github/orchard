@@ -8,7 +8,9 @@ use orchard_core::contents::fixture::write;
 use orchard_core::device::{Battery, Facts, Reading, Trust};
 use orchard_core::extract::Wanted;
 use orchard_core::personal::{ATTACHMENTS, PersonalKind, fixture::files};
-use orchard_core::protocol::{BackupItems, BackupWork, BackupsState, ErrorCode, ItemsOf};
+use orchard_core::protocol::{
+    BackupItems, BackupStep, BackupWork, BackupsState, ErrorCode, ItemsOf,
+};
 use orchard_core::store::{BackupSettings, Settings, Store};
 use orchard_service::backups::Backups;
 use orchard_service::hub::{Hub, Timing};
@@ -439,4 +441,134 @@ fn with_long_messages(database: &[u8], long: &str) -> Vec<u8> {
     }
     drop(db);
     std::fs::read(at.path()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_needs_a_fresh_plan_and_the_name_of_the_device() {
+    let f = Fixture::start(0, 10_000_000).await;
+    let phone = f.dir.path().join("phone");
+    let restored = f.dir.path().join("phone.restored");
+    std::fs::remove_dir_all(&phone).unwrap();
+    write(&phone, &files(), Some("secret"));
+    f.backups.choose(&f.drive()).unwrap();
+    f.make().await;
+    let id = f.state().made[0].id.clone();
+    let plan = |password: Option<&str>| {
+        let password = password.map(str::to_owned);
+        f.backups.plan_restore(PHONE, PHONE, &id, password)
+    };
+    assert_eq!(plan(None).unwrap_err().code, ErrorCode::NeedsPassword);
+    assert_eq!(plan(Some("x")).unwrap_err().code, ErrorCode::WrongPassword);
+
+    let token = plan(Some("secret")).unwrap().token.unwrap();
+    let refused = |token: &str, name: &str| {
+        let refused = f.backups.restore(token, name).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NeedsConfirmation);
+    };
+    refused("", "Test phone");
+    // Every attempt uses up the plan, right or wrong.
+    refused(&token, "Test phone");
+    let token = plan(Some("secret")).unwrap().token.unwrap();
+    refused(&token, "test phone 2");
+    refused(&token, "Test phone");
+
+    // What was looked at in one folder is not taken from another.
+    let token = plan(Some("secret")).unwrap().token.unwrap();
+    f.backups.choose(&f.state().folder.unwrap().path).unwrap();
+    refused(&token, "Test phone");
+
+    // What the service begins by itself is never a restore, also with a plan at hand.
+    let old = f.state().made[0].started - 3 * 24 * 60 * 60 * 1000;
+    let info = Path::new(&f.state().folder.unwrap().path)
+        .join(PHONE)
+        .join(&id);
+    let info = info.join("backup.json");
+    let text = std::fs::read_to_string(&info).unwrap();
+    let began = format!("\"started\": {}", f.state().made[0].started);
+    assert!(text.contains(&began));
+    std::fs::write(&info, text.replace(&began, &format!("\"started\": {old}"))).unwrap();
+    f.configure(BackupSettings {
+        keep: None,
+        every_days: Some(1),
+    });
+    let mut again = Fixture { ..f };
+    again.restart();
+    let folder = again.state().folder.unwrap().path;
+    again.backups.choose(&folder).unwrap();
+    let secret = || Some("secret".to_owned());
+    let waiting = again.backups.plan_restore(PHONE, PHONE, &id, secret());
+    let waiting = waiting.unwrap().token.unwrap();
+    let run = tokio::spawn(again.backups.clone().run());
+    again
+        .until(|f| f.state().made.len() == 2 && f.state().task.is_none())
+        .await;
+    run.abort();
+    let f = again;
+    assert!(!restored.exists());
+
+    // It still waits for a person.
+    f.backups.restore(&waiting, "Test phone").unwrap();
+    assert_eq!(f.ended(BackupWork::Restore).await, None);
+    assert!(restored.join("Manifest.db").is_file());
+    std::fs::remove_dir_all(&restored).unwrap();
+
+    // Damage and a list that was cut short are found before the device gets anything.
+    let folder = Path::new(&f.state().folder.unwrap().path)
+        .join(PHONE)
+        .join(&id);
+    let list = std::fs::read_to_string(folder.join("files.jsonl")).unwrap();
+    let last = list.trim_end().lines().last().unwrap();
+    let content = list.lines().find(|line| line.contains("/")).unwrap();
+    let content = content.split('"').find(|part| part.contains('/')).unwrap();
+    let content = folder.join(PHONE).join(content);
+    let whole = std::fs::read(&content).unwrap();
+    for (list, content_now) in [
+        (
+            list.replace(last, "").trim_end().to_owned() + "\n",
+            whole.clone(),
+        ),
+        (list.clone(), vec![b'x'; whole.len()]),
+    ] {
+        std::fs::write(folder.join("files.jsonl"), list).unwrap();
+        // It shares its file with the other backup.
+        std::fs::remove_file(&content).unwrap();
+        std::fs::write(&content, content_now).unwrap();
+        let plan = f.backups.plan_restore(PHONE, PHONE, &id, secret());
+        let token = plan.unwrap().token.unwrap();
+        f.backups.restore(&token, "Test phone").unwrap();
+        let problem = f.ended(BackupWork::Restore).await.unwrap();
+        assert!(problem.contains("nothing was sent"), "{problem}");
+        assert!(!restored.exists());
+    }
+    let left = std::fs::read_dir(folder.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_is_never_cut_once_the_device_gets_data() {
+    let f = Fixture::start(60, 10_000_000).await;
+    let phone = f.dir.path().join("phone");
+    std::fs::remove_dir_all(&phone).unwrap();
+    write(&phone, &files(), None);
+    f.backups.choose(&f.drive()).unwrap();
+    f.make().await;
+    let id = f.state().made[0].id.clone();
+    let restore = || {
+        let plan = f.backups.plan_restore(PHONE, PHONE, &id, None).unwrap();
+        f.backups
+            .restore(&plan.token.unwrap(), "Test phone")
+            .unwrap();
+    };
+    restore();
+    f.until(|f| {
+        f.state()
+            .task
+            .is_some_and(|t| t.step == BackupStep::Sending)
+    })
+    .await;
+    assert_eq!(f.backups.stop_asked().unwrap_err().code, ErrorCode::Busy);
+    // The end of the service waits for it.
+    f.backups.stop_and_wait().await;
+    assert_eq!(f.ended(BackupWork::Restore).await, None);
+    assert!(f.dir.path().join("phone.restored/Manifest.db").is_file());
 }

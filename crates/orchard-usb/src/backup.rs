@@ -16,7 +16,9 @@ use std::time::{Duration, Instant, SystemTime};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions, OpenOptionsExt};
 use idevice::lockdown::LockdownClient;
-use idevice::mobilebackup2::{BackupDelegate, BackupProgress, DirEntryInfo, MobileBackup2Client};
+use idevice::mobilebackup2::{
+    BackupDelegate, BackupProgress, DirEntryInfo, MobileBackup2Client, RestoreOptions,
+};
 use idevice::provider::IdeviceProvider;
 use idevice::{IdeviceError, IdeviceService};
 use orchard_core::backup::{BackupError, free_bytes};
@@ -122,23 +124,36 @@ impl UsbBus {
             ended = client.backup_from_path(into, Some(udid), None, &files) => ended,
             reason = files.given_up() => return Err(reason),
         };
-        // What went wrong here explains more than what the protocol made of it.
-        if let Some(error) = files.fault.lock().ok().and_then(|mut fault| fault.take()) {
-            return Err(error.into());
-        }
-        if stop.load(Ordering::Relaxed) {
-            return Err(BackupError::Stopped);
-        }
-        let ended = ended.map_err(|error| from_device(&error))?;
-        let ended = ended.ok_or_else(|| BackupError::Refused("it gave no reason".into()))?;
-        match ended.get("ErrorCode").and_then(Value::as_signed_integer) {
-            None | Some(0) => Ok(()),
-            Some(code) => {
-                let said = ended.get("ErrorDescription").and_then(Value::as_string);
-                let said = said.unwrap_or("it gave no reason");
-                Err(BackupError::Refused(format!("{said} ({code})")))
-            }
-        }
+        files.conclude(ended)
+    }
+
+    pub(crate) async fn send_backup(
+        &self,
+        udid: &str,
+        from: &Path,
+        source: &str,
+        password: Option<&str>,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError> {
+        let files = Files::new(from, source, progress, stop)?;
+        let start = async {
+            let provider = self.cable(udid).await?;
+            MobileBackup2Client::connect(&provider).await
+        };
+        let mut client = tokio::time::timeout(START, start)
+            .await
+            .map_err(|_| BackupError::Silent)?
+            .map_err(|error| from_device(&error))?;
+        let mut options = RestoreOptions::new()
+            .with_preserve_settings(false)
+            .with_system_files(true);
+        options.password = password.map(str::to_owned);
+        let ended = tokio::select! {
+            ended = client.restore_from_path(from, Some(source), Some(options), &files) => ended,
+            reason = files.given_up() => return Err(reason),
+        };
+        files.conclude(ended)
     }
 }
 
@@ -241,6 +256,27 @@ impl<'a> Files<'a> {
             }
             if self.heard.lock().is_ok_and(|at| at.elapsed() > SILENCE) {
                 return BackupError::Silent;
+            }
+        }
+    }
+
+    /// What the end of the conversation means.
+    fn conclude(&self, ended: Result<Option<Dictionary>, IdeviceError>) -> Result<(), BackupError> {
+        // What went wrong here explains more than what the protocol made of it.
+        if let Some(error) = self.fault.lock().ok().and_then(|mut fault| fault.take()) {
+            return Err(error.into());
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(BackupError::Stopped);
+        }
+        let ended = ended.map_err(|error| from_device(&error))?;
+        let ended = ended.ok_or_else(|| BackupError::Refused("it gave no reason".into()))?;
+        match ended.get("ErrorCode").and_then(Value::as_signed_integer) {
+            None | Some(0) => Ok(()),
+            Some(code) => {
+                let said = ended.get("ErrorDescription").and_then(Value::as_string);
+                let said = said.unwrap_or("it gave no reason");
+                Err(BackupError::Refused(format!("{said} ({code})")))
             }
         }
     }

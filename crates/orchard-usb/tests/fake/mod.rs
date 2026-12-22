@@ -588,6 +588,7 @@ pub struct State {
     pub reply_delay: Duration,
     pub afc: Afc,
     pub backup: Backup,
+    pub restored: Option<Restored>,
 }
 
 /// What the phone does when it is asked for a backup.
@@ -602,6 +603,17 @@ pub struct Backup {
     /// Never says anything after the files.
     pub hang: bool,
     pub error: Option<(i64, &'static str)>,
+    /// Paths that it asks for when it is restored.
+    pub wanted: Vec<String>,
+}
+
+/// What a restore gave to the phone.
+#[derive(Default)]
+pub struct Restored {
+    pub source: String,
+    pub options: Dictionary,
+    /// Absent if the computer did not have it.
+    pub files: Vec<(String, Option<Vec<u8>>)>,
 }
 
 pub struct Shared {
@@ -1220,11 +1232,58 @@ async fn backup(mut stream: UnixStream, shared: &Shared) -> Option<()> {
     let request = request.as_array()?.get(1)?.as_dictionary()?;
     let name = request.get("MessageName")?.as_string()?;
     shared.state().log.push(format!("backup {name}"));
-    for order in plan.orders {
+    for order in plan.orders.clone() {
         write_message(stream, order.into_array()?).await?;
         let status = read_message(stream).await?;
         let code = status.as_array()?.get(1)?.as_signed_integer()?;
         shared.state().log.push(format!("backup status {code}"));
+    }
+    if name == "Restore" {
+        let text = |key| Some(request.get(key)?.as_string()?.to_owned());
+        let mut restored = Restored {
+            source: text("SourceIdentifier")?,
+            options: request.get("Options")?.as_dictionary()?.clone(),
+            files: Vec::new(),
+        };
+        let wanted = plan
+            .wanted
+            .iter()
+            .map(|path| path.as_str().into())
+            .collect();
+        let order = vec![
+            "DLMessageDownloadFiles".into(),
+            Value::Array(wanted),
+            Value::Dictionary(Dictionary::new()),
+            Value::Real(90.0),
+        ];
+        write_message(stream, order).await?;
+        loop {
+            let length = stream.read_u32().await.ok()?;
+            if length == 0 {
+                break;
+            }
+            let mut path = vec![0; length as usize];
+            stream.read_exact(&mut path).await.ok()?;
+            let (mut content, mut is_there) = (Vec::new(), true);
+            loop {
+                let length = stream.read_u32().await.ok()?;
+                let mut part = vec![0; length as usize];
+                stream.read_exact(&mut part).await.ok()?;
+                match part[0] {
+                    0x0c => content.extend_from_slice(&part[1..]),
+                    0 => break,
+                    _ => {
+                        is_there = false;
+                        break;
+                    }
+                }
+            }
+            let path = String::from_utf8(path).ok()?;
+            restored.files.push((path, is_there.then_some(content)));
+        }
+        read_message(stream).await?;
+        shared.state().restored = Some(restored);
+        return finish(stream, &plan).await;
     }
     let total: usize = plan.files.iter().map(|(_, content)| content.len()).sum();
     let upload = vec![
@@ -1254,6 +1313,10 @@ async fn backup(mut stream: UnixStream, shared: &Shared) -> Option<()> {
     }
     stream.write_u32(0).await.ok()?;
     read_message(stream).await?;
+    finish(stream, &plan).await
+}
+
+async fn finish(stream: &mut UnixStream, plan: &Backup) -> Option<()> {
     if plan.hang {
         std::future::pending::<()>().await;
     }

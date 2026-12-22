@@ -143,6 +143,17 @@ pub trait DeviceBus: Send + Sync {
         progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
         stop: &AtomicBool,
     ) -> Result<(), BackupError>;
+    /// Replaces what is on the device by a backup. `from` holds the folder `source`, which the
+    /// device may change. Blocks like `back_up`.
+    async fn restore(
+        &self,
+        udid: &str,
+        from: &Path,
+        source: &str,
+        password: Option<&str>,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

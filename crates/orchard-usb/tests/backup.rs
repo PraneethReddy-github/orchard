@@ -235,3 +235,93 @@ async fn a_drive_that_goes_away_is_not_replaced_by_the_folder_it_was_in() {
     assert!(receive(&bus, attempt.root(), &GO).await.is_err());
     assert_eq!(std::fs::read_dir(&drive).unwrap().count(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_sends_one_backup_and_leaves_it_as_it_is() {
+    let (_dir, fake, bus) = phone();
+    let drive = tempfile::tempdir().unwrap();
+    let vault = Vault::choose(drive.path()).unwrap().0;
+    let mut files = lists("1");
+    files.push((format!("{UDID}/aa/aa01"), vec![5u8; 200_000]));
+    fake.shared.state().backup.files = files;
+    let one = vault.begin(UDID, &GO).unwrap();
+    receive(&bus, one.root(), &GO).await.unwrap();
+    let backup = vault.finish(&one, &about(1_000), &mut |_| {}, &GO).unwrap();
+    std::fs::write(drive.path().join("own"), b"own").unwrap();
+
+    let send = |plan: Backup| {
+        fake.shared.state().backup = plan;
+        let copy = vault.stage(UDID, &backup.id, &GO).unwrap();
+        let (bus, root) = (bus.clone(), copy.root().to_owned());
+        let work = tokio::task::spawn_blocking(move || {
+            let sent = bus.restore(UDID, &root, UDID, Some("secret"), &|_, _| {}, &GO);
+            tokio::runtime::Handle::current().block_on(sent)
+        });
+        let vault = &vault;
+        async move {
+            let done = within(20, work).await.unwrap();
+            vault.abandon(&copy).unwrap();
+            done
+        }
+    };
+    let path = |name: &str| format!("{UDID}/{name}");
+    // The device can order changes, which only reach the copy.
+    let removed = Value::Array(vec![path("aa").into()]);
+    send(Backup {
+        orders: vec![moved(&path("Manifest.db"), &path("moved"))],
+        wanted: vec![
+            path("aa/aa01"),
+            path("moved"),
+            path("nothing"),
+            "../../own".into(),
+        ],
+        ..Backup::default()
+    })
+    .await
+    .unwrap();
+    {
+        let mut state = fake.shared.state();
+        let got = state.restored.take().unwrap();
+        assert_eq!(got.source, UDID);
+        let on = |name| got.options.get(name).and_then(Value::as_boolean);
+        assert_eq!(on("RemoveItemsNotRestored"), Some(false));
+        assert_eq!(on("RestoreSystemFiles"), Some(true));
+        assert_eq!(on("RestorePreserveSettings"), Some(false));
+        let password = got.options.get("Password").and_then(Value::as_string);
+        assert_eq!(password, Some("secret"));
+        let content: Vec<_> = got.files.into_iter().map(|(_, content)| content).collect();
+        assert!(content[0] == Some(vec![5u8; 200_000]));
+        assert_eq!(content[1..], [Some(b"encrypted".to_vec()), None, None]);
+    }
+    let refused = send(Backup {
+        orders: vec![Value::Array(vec![
+            "DLMessageRemoveItems".into(),
+            removed,
+            0u64.into(),
+        ])],
+        error: Some((211, "Find My must be off")),
+        ..Backup::default()
+    });
+    let refused = refused.await.unwrap_err().to_string();
+    assert!(refused.contains("Find My must be off (211)"), "{refused}");
+
+    let check = vault.check(UDID, &backup.id, &mut |_| {}, &GO).unwrap();
+    assert!(check.changed.is_empty() && check.missing.is_empty());
+    let left = std::fs::read_dir(drive.path().join(UDID)).unwrap().count();
+    assert_eq!(left, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_never_goes_over_wifi() {
+    let (_dir, fake, bus) = start([Device::new(1, UDID, Link::Network).trusted()]);
+    fake.set_pair_record_for(UDID, record("HOST").bytes);
+    let from = tempfile::tempdir().unwrap();
+    std::fs::create_dir(from.path().join(UDID)).unwrap();
+    let refused = within(
+        20,
+        bus.restore(UDID, from.path(), UDID, None, &|_, _| {}, &GO),
+    )
+    .await;
+    assert!(matches!(refused, Err(BackupError::Gone)), "{refused:?}");
+    assert!(fake.shared.state().restored.is_none());
+}

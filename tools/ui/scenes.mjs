@@ -610,6 +610,23 @@ const scenes = {
       const reply = await app.cli("backup", "show", id, "calls");
       return reply.code !== 0;
     });
+    const scripted = await app.cli("backup", "restore", id, "--to", "Mara");
+    assert.equal(scripted.code, 1);
+    await app.click("Restore…");
+    await app.press(TAB);
+    for (const key of [..."secret", ENTER]) await app.press(key);
+    await app.sees("Replace and restore");
+    await app.shoot("restore-1366-light");
+    const { connected } = (await app.request("snapshot")).data;
+    await app.run(`document.querySelector('dialog.wide input').focus()`);
+    for (const key of [...connected[0].facts.name, ENTER]) await app.press(key);
+    await until("it is restored", async () => {
+      const { ended } = (await app.request("snapshot")).data.backups;
+      return ended[phone.udid].work === "restore";
+    });
+    const { ended } = (await app.request("snapshot")).data.backups;
+    assert.equal(ended[phone.udid].problem, null);
+    await readFile(join(app.home, "device.restored/Manifest.db"));
   },
 
   async files({ start }) {

@@ -447,6 +447,14 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
                     plain(problem)
                 ),
             ),
+            (BackupWork::Restore, None) => (
+                "Restore sent",
+                format!("{device} starts again and finishes by itself."),
+            ),
+            (BackupWork::Restore, Some(problem)) => (
+                "A restore did not finish",
+                format!("{device}: {}", plain(problem)),
+            ),
             (BackupWork::Check, Some(problem)) => (
                 "A backup check found a problem",
                 format!("{device}: {}", plain(problem)),
@@ -1095,6 +1103,8 @@ mod tests {
         assert!(told(&done, &failed)[0].important);
         let damaged = state(BackupWork::Check, 4, Some("One file is damaged."));
         assert_eq!(told(&done, &damaged).len(), 1);
+        let restored = state(BackupWork::Restore, 6, None);
+        assert_eq!(told(&done, &restored)[0].title, "Restore sent");
         for quiet in [BackupWork::Check, BackupWork::Remove, BackupWork::Protect] {
             assert!(told(&done, &state(quiet, 5, None)).is_empty());
         }

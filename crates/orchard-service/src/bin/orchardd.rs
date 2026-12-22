@@ -157,9 +157,9 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     tracing::info!("service stopping");
     importer.stop();
     keeper.stop_all();
-    backups.stop();
     exporter.stop_and_wait();
     explorer.stop();
+    backups.stop_and_wait().await;
     std::fs::remove_file(paths.socket())?;
     Ok(())
 }

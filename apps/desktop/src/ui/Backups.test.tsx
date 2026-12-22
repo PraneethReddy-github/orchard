@@ -47,7 +47,16 @@ function backup(id: string, started: number, damaged?: number): Backup {
 
 function page(state: Partial<BackupsState>, connected = true) {
   const snapshot = {
-    connected: connected ? [{ udid, trust: 'trusted', facts: { name: 'Mara’s iPhone' } }] : [],
+    connected: connected
+      ? [
+          {
+            udid,
+            masked_id: '••••1111',
+            trust: 'trusted',
+            facts: { name: 'Mara’s iPhone', product_type: 'iPhone17,1' },
+          },
+        ]
+      : [],
     backups: {
       folder: { path: '/media/disk/Backups', free: 5e11, problem: null },
       made: [],
@@ -199,4 +208,54 @@ test('saves the rules without touching other settings', async () => {
   expect(save).toHaveBeenCalledWith({ backups: { keep: 3, every_days: null } })
   await userEvent.selectOptions(screen.getByLabelText('Back up by itself'), 'Every week')
   expect(save).toHaveBeenLastCalledWith({ backups: { keep: null, every_days: 7 } })
+})
+
+test('a restore begins only after its plan was shown and the name was typed', async () => {
+  const [made] = [backup('b', 2_000)]
+  const plan = {
+    token: 'once',
+    device: 'Mara’s iPhone',
+    model: 'iPhone17,1',
+    masked_id: '••••1111',
+    backup: made,
+    problems: [],
+    warnings: ['The backup is not encrypted.'],
+  }
+  let problems: string[] = ['The battery is at 5 %.']
+  calls.answer = (request) => {
+    if (request.method !== 'plan_restore') return undefined
+    const token = problems.length > 0 ? null : plan.token
+    return { kind: 'restore_plan', data: { ...plan, token, problems } }
+  }
+  show({ made: [made] })
+  const open = async () => {
+    await userEvent.click(screen.getByRole('button', { name: /^Restore the backup of/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Look what happens' }))
+  }
+  await open()
+  expect(await screen.findByText('The battery is at 5 %.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Replace and restore' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+  problems = []
+  await open()
+  const go = await screen.findByRole<HTMLButtonElement>('button', { name: 'Replace and restore' })
+  expect(screen.getByText('The backup is not encrypted.')).toBeTruthy()
+  expect(screen.getByText(/iPhone17,1, ••••1111/)).toBeTruthy()
+  await userEvent.type(screen.getByLabelText(/^Type/), 'Mara')
+  expect(go.disabled).toBe(true)
+  await userEvent.type(screen.getByLabelText(/^Type/), '’s iPhone')
+  await userEvent.click(go)
+  expect(sent('restore_backup')).toEqual([
+    { method: 'restore_backup', params: { token: 'once', name: 'Mara’s iPhone' } },
+  ])
+})
+
+test('the end of a restore is told also while the device is away', () => {
+  const end = { work: 'restore', at: 1, device: 'New phone', folder: null } as const
+  const { rerender } = show({ ended: { [udid]: { ...end, problem: null } } }, false)
+  expect(screen.getByRole('status').textContent).toMatch('The backup was sent.')
+  rerender(page({ ended: { [udid]: { ...end, problem: 'It did not finish.' } } }, false))
+  expect(screen.getByText('It did not finish.')).toBeTruthy()
+  expect(screen.queryByRole('status')).toBeNull()
 })

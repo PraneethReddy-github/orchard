@@ -111,6 +111,18 @@ impl UsbBus {
     }
 
     async fn provider(&self, udid: &str) -> Result<UsbmuxdProvider, IdeviceError> {
+        let candidates = self.candidates(udid).await?;
+        self.first(candidates)
+    }
+
+    /// Never over Wi-Fi, also if the cable was pulled a moment ago.
+    async fn cable(&self, udid: &str) -> Result<UsbmuxdProvider, IdeviceError> {
+        let mut candidates = self.candidates(udid).await?;
+        candidates.retain(|d| d.connection_type == Connection::Usb);
+        self.first(candidates)
+    }
+
+    async fn candidates(&self, udid: &str) -> Result<Vec<UsbmuxdDevice>, IdeviceError> {
         let mut candidates: Vec<UsbmuxdDevice> = self
             .address
             .connect(0)
@@ -122,6 +134,10 @@ impl UsbBus {
             .collect();
         // The same device can be listed twice. The cable is faster and more reliable.
         candidates.sort_by_key(|d| d.connection_type != Connection::Usb);
+        Ok(candidates)
+    }
+
+    fn first(&self, candidates: Vec<UsbmuxdDevice>) -> Result<UsbmuxdProvider, IdeviceError> {
         let device = candidates
             .into_iter()
             .next()
@@ -254,6 +270,19 @@ impl DeviceBus for UsbBus {
         stop: &AtomicBool,
     ) -> Result<(), BackupError> {
         self.receive_backup(udid, into, progress, stop).await
+    }
+
+    async fn restore(
+        &self,
+        udid: &str,
+        from: &Path,
+        source: &str,
+        password: Option<&str>,
+        progress: &(dyn Fn(u64, Option<f64>) + Send + Sync),
+        stop: &AtomicBool,
+    ) -> Result<(), BackupError> {
+        self.send_backup(udid, from, source, password, progress, stop)
+            .await
     }
 }
 

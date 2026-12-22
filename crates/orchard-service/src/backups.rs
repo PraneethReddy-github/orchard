@@ -11,13 +11,14 @@ use orchard_core::backup::{
     About, Attempt, Backup, BackupDifference, BackupError, MARKER, Vault, free_bytes,
 };
 use orchard_core::contents::{Contents, ContentsError};
-use orchard_core::device::{DeviceBus, Facts, Trust};
+use orchard_core::device::{DeviceBus, Facts, Link, Trust, mask};
 use orchard_core::extract::{ExtractError, Extraction, Wanted};
 use orchard_core::personal::{self, Messages, PersonalKind};
 use orchard_core::protocol::{
     BackupContents, BackupEnd, BackupFolder, BackupItems, BackupPage, BackupStep, BackupTask,
     BackupWork, BackupsState, ErrorCode, Failure, ItemsOf, StoredFile,
 };
+use orchard_core::restore::{self, RestorePlan};
 use orchard_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
@@ -72,6 +73,7 @@ pub struct Backups {
     open: Mutex<Option<Open>>,
     /// Counts how often it was closed, also while it was being opened.
     closed: AtomicU64,
+    planned: Mutex<Option<Planned>>,
 }
 
 /// Tells how far a task is.
@@ -110,6 +112,7 @@ impl Backups {
             inner: Mutex::new(inner),
             open: Mutex::default(),
             closed: AtomicU64::new(0),
+            planned: Mutex::default(),
         }))
     }
 
@@ -132,10 +135,45 @@ impl Backups {
         }
     }
 
-    pub fn stop(&self) {
-        if let Some((_, stop)) = &lock(&self.inner).task {
-            stop.store(true, Ordering::Relaxed);
+    /// `false` if a device gets a backup, which may have to be set up anew with only half of it.
+    pub fn stop(&self) -> bool {
+        match &lock(&self.inner).task {
+            Some((task, _)) if task.step == BackupStep::Sending => false,
+            Some((_, stop)) => {
+                stop.store(true, Ordering::Relaxed);
+                true
+            }
+            None => true,
         }
+    }
+
+    /// For the end of the service.
+    /// shortcut: a session that ends kills the service after its own time limit, usually 90
+    /// seconds. Hold a sleep and shutdown inhibitor if that ever cuts a restore.
+    pub async fn stop_and_wait(&self) {
+        while !self.stop() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// From here on `stop` does nothing. Both look and change under one lock.
+    fn begin_sending(&self, stop: &AtomicBool) -> Result<(), BackupError> {
+        let mut inner = lock(&self.inner);
+        if stop.load(Ordering::Relaxed) {
+            return Err(BackupError::Stopped);
+        }
+        if let Some((task, _)) = &mut inner.task {
+            (task.step, task.bytes, task.percent) = (BackupStep::Sending, 0, None);
+        }
+        self.publish(&inner);
+        Ok(())
+    }
+
+    pub fn stop_asked(&self) -> Result<(), Failure> {
+        self.stop().then_some(()).ok_or_else(|| Failure {
+            code: ErrorCode::Busy,
+            message: "A restore cannot be stopped. Leave the device connected.".into(),
+        })
     }
 
     /// Uses the folder, or a new one inside if it already holds something else.
@@ -408,6 +446,9 @@ impl Backups {
                     tracing::warn!(%error, ?kind, "a task for backups failed");
                     Some(problem(sentence(&error)))
                 }
+                Err(_) if kind == BackupWork::Restore => Some(problem(format!(
+                    "Something went wrong inside the service. {UNFINISHED}"
+                ))),
                 Err(_) => Some(problem("Something went wrong inside the service.".into())),
             };
             // Before the task ends, so that nobody sees an end without its backup.
@@ -639,10 +680,13 @@ impl Backups {
         let mut open = lock(&self.open);
         self.closed.fetch_add(1, Ordering::SeqCst);
         *open = None;
+        drop(open);
+        *lock(&self.planned) = None;
     }
 
     fn close_unused(&self) {
         lock(&self.open).take_if(|open| open.used.elapsed() >= UNUSED);
+        lock(&self.planned).take_if(|plan| plan.at.elapsed() >= UNUSED);
     }
 
     fn with_open<T>(
@@ -783,6 +827,168 @@ impl Backups {
                 Err(error) => failed(&error, Some(folder)),
             }
         })
+    }
+}
+
+const UNFINISHED: &str = "The restore did not finish. Look at the device before you try again.";
+
+/// What a device reads. It goes away however the restore ends.
+struct Copy<'a>(&'a Vault, Attempt);
+
+impl Drop for Copy<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.abandon(&self.1) {
+            // The next backup clears it away.
+            tracing::warn!(%error, "the copy for a restore could not be removed");
+        }
+    }
+}
+
+/// A restore that somebody looked at and has not confirmed yet. Nothing else can begin one.
+struct Planned {
+    token: String,
+    target: String,
+    backup: Backup,
+    model: Option<String>,
+    password: Option<String>,
+    at: Instant,
+}
+
+impl Backups {
+    /// Changes nothing. Takes seconds if there is a password.
+    pub fn plan_restore(
+        &self,
+        target: &str,
+        udid: &str,
+        id: &str,
+        password: Option<String>,
+    ) -> Result<RestorePlan, Failure> {
+        let closed = self.closed.load(Ordering::SeqCst);
+        let backup = self.known(udid, id)?;
+        let (link, facts) = self.ready(target)?;
+        let folder = self.vault()?.folder(udid, id).map_err(|e| refused(&e))?;
+        let folder = folder.join(udid);
+        // Also finds out whether the password is right, before the device is asked anything.
+        drop(Contents::open(&folder, password.as_deref()).map_err(unreadable)?);
+        let model = std::fs::read(folder.join("Info.plist")).ok();
+        let model = model.and_then(|text| restore::model_in(&text));
+        let (problems, warnings) = restore::judge(&backup, model.as_deref(), target, link, &facts);
+        let token = problems
+            .is_empty()
+            .then(|| uuid::Uuid::new_v4().to_string());
+        let mut planned = lock(&self.planned);
+        // The folder can be another one now, or nobody waits for this any more.
+        if self.closed.load(Ordering::SeqCst) != closed {
+            return Err(was_closed());
+        }
+        *planned = token.clone().map(|token| Planned {
+            token,
+            target: target.into(),
+            backup: backup.clone(),
+            model,
+            password: password.filter(|_| backup.encrypted),
+            at: Instant::now(),
+        });
+        Ok(RestorePlan {
+            token,
+            device: facts.name,
+            model: facts.product_type,
+            masked_id: mask(target),
+            backup,
+            problems,
+            warnings,
+        })
+    }
+
+    /// Every plan is good for one attempt only.
+    pub fn restore(self: &Arc<Self>, token: &str, name: &str) -> Result<(), Failure> {
+        let refuse = |message: String| Failure {
+            code: ErrorCode::NeedsConfirmation,
+            message,
+        };
+        let planned = lock(&self.planned).take();
+        let planned = planned
+            .filter(|plan| plan.token == token && plan.at.elapsed() < UNUSED)
+            .ok_or_else(|| refuse("Look at the restore again before you begin it.".into()))?;
+        let (link, facts) = self.ready(&planned.target)?;
+        if name.trim() != facts.name.trim() {
+            return Err(refuse("That is not the name of the device.".into()));
+        }
+        // It can have been changed or unplugged since.
+        let Planned {
+            target,
+            backup,
+            model,
+            password,
+            ..
+        } = planned;
+        let (problems, _) = restore::judge(&backup, model.as_deref(), &target, link, &facts);
+        if let Some(problem) = problems.into_iter().next() {
+            return Err(refuse(problem));
+        }
+        let vault = self.vault()?;
+        let mut task = task(&target, BackupWork::Restore, Some(&backup.id));
+        task.step = BackupStep::Checking;
+        let backups = self.clone();
+        self.spawn(task, facts.name, move |stop, tell| {
+            let mut read = 0_u64;
+            let mut progress = |bytes| {
+                read += bytes;
+                let percent = (read * 100).checked_div(backup.bytes).unwrap_or(100);
+                tell(
+                    BackupStep::Checking,
+                    read,
+                    u8::try_from(percent.min(100)).ok(),
+                );
+            };
+            let found = vault.check(&backup.udid, &backup.id, &mut progress, stop)?;
+            let damaged = found.changed.len() + found.missing.len() + found.unreadable.len();
+            // The list of its files can be cut short as well.
+            if damaged > 0 || found.checked != backup.files {
+                return Err(BackupError::Incomplete(
+                    "files are missing or damaged, so nothing was sent to the device",
+                ));
+            }
+            let copy = Copy(&vault, vault.stage(&backup.udid, &backup.id, stop)?);
+            // Reading everything took a while.
+            let problem = match backups.ready(&target) {
+                Ok((link, facts)) => {
+                    let judged = restore::judge(&backup, model.as_deref(), &target, link, &facts);
+                    judged.0.into_iter().next()
+                }
+                Err(failure) => Some(failure.message),
+            };
+            if let Some(problem) = problem {
+                return Ok(Outcome {
+                    problem: Some(format!("{problem} Nothing was sent to the device.")),
+                    folder: None,
+                });
+            }
+            backups.begin_sending(stop)?;
+            let sent = |bytes: u64, share: Option<f64>| {
+                let percent = share.map(|share| (share * 100.0).clamp(0.0, 100.0) as u8);
+                tell(BackupStep::Sending, bytes, percent);
+            };
+            let password = password.as_deref();
+            let bus = &backups.bus;
+            let sending = bus.restore(&target, copy.1.root(), &backup.udid, password, &sent, stop);
+            let done = Handle::current().block_on(sending);
+            Ok(Outcome {
+                problem: done
+                    .err()
+                    .map(|error| format!("{} {UNFINISHED}", sentence(&error))),
+                folder: None,
+            })
+        })
+    }
+
+    /// How a device is connected and what it says about itself.
+    fn ready(&self, udid: &str) -> Result<(Link, Facts), Failure> {
+        let facts = self.trusted(udid)?;
+        let connected = self.hub.snapshot().connected;
+        let link = connected.iter().find(|d| d.udid == udid).map(|d| d.link);
+        // Gone since the line above.
+        Ok((link.unwrap_or(Link::Network), facts))
     }
 }
 
