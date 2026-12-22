@@ -22,6 +22,7 @@ import { call, chooseFolder, failureText } from '../service'
 import type { SettingsState } from '../settings'
 import { Backups } from './Backups'
 import { Problem } from './Problem'
+import { Rules } from './Rules'
 import { Usage } from './Usage'
 import { useRequests } from './useRequests'
 
@@ -91,6 +92,7 @@ export function StoragePage(props: {
         />
       ))}
       {backups}
+      <Rules snapshot={snapshot} />
       <Usage revision={imports.catalog} drives={snapshot.drives} onBrowse={onBrowse} />
     </div>
   )

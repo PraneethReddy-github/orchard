@@ -9,6 +9,7 @@ import type { ExplorerState } from "./ExplorerState";
 import type { ExportState } from "./ExportState";
 import type { Imports } from "./Imports";
 import type { RememberedDevice } from "./RememberedDevice";
+import type { RulesState } from "./RulesState";
 import type { Upkeep } from "./Upkeep";
 import type { Wireless } from "./Wireless";
 
@@ -23,4 +24,4 @@ simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Arr
 /**
  * Drives of archives that are connected.
  */
-drives: Array<DriveSpace>, explorer: ExplorerState, backups: BackupsState, };
+drives: Array<DriveSpace>, explorer: ExplorerState, backups: BackupsState, rules: RulesState, };

@@ -485,6 +485,38 @@ const scenes = {
     await app.sees("1 item");
   },
 
+  async rules({ start }) {
+    const files = { "photos/.keep": "", ...camera() };
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: small,
+      files,
+    });
+    assert.equal((await app.cli("import", join(app.home, "photos"))).code, 0);
+    await app.click("Storage");
+    await app.sees("New rule…");
+    await app.run(
+      `document.querySelector('[aria-labelledby="rules-title"]').scrollIntoView()`,
+    );
+    await app.click("New rule…");
+    await app.click("What it would do now");
+    await app.sees("Imports 0 new files.");
+    await app.shoot("rules-editor-1366-light");
+    await app.click("Save");
+    await app.sees("Save new photos");
+    await app.click("Run now");
+    await app.sees("Done,");
+    await app.run(
+      `document.querySelector('[aria-labelledby="rules-title"]').scrollIntoView()`,
+    );
+    await app.run(`document.querySelector('.backups summary').click()`);
+    await app.sees("3 files read and sound.");
+    await app.shoot("rules-1366-light");
+    const again = await app.cli("rules", "run", "save new photos");
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /done\. Nothing new to import\./);
+  },
+
   async backups({ start }) {
     const ids = ["aa", "bb", "cc"].map((start) => start.padEnd(40, "0"));
     const files = Object.fromEntries(

@@ -1051,6 +1051,75 @@ main .years button {
   padding: 0;
 }
 
+.switch {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+dialog.rule form,
+dialog.rule fieldset {
+  display: grid;
+  gap: 0.625rem;
+}
+
+dialog.rule fieldset {
+  margin: 0;
+  padding: 0.75rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+dialog.rule legend {
+  font-weight: 600;
+}
+
+dialog.rule label:not(.check) {
+  display: grid;
+  gap: 0.25rem;
+}
+
+dialog.rule .check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+dialog.rule fieldset > input[type='number'],
+dialog.rule fieldset > input[type='time'] {
+  width: 8rem;
+}
+
+dialog.rule fieldset ol {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+dialog.rule fieldset li {
+  display: flex;
+  gap: 0.25rem;
+  align-items: start;
+}
+
+dialog.rule fieldset li > div {
+  display: grid;
+  flex: 1;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+dialog.rule select {
+  max-width: 100%;
+}
+
+dialog.rule .preview {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
 .secret-fields {
   display: grid;
   gap: 0.75rem;

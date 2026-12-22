@@ -16,6 +16,7 @@ use crate::extract::Wanted;
 use crate::personal::{self, PersonalKind};
 use crate::replica::{Displaced, Ended, Totals};
 use crate::restore::RestorePlan;
+use crate::rules::{Rule, RulesState};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
 };
@@ -101,6 +102,26 @@ pub enum Request {
         of: ItemsOf,
         offset: usize,
         limit: usize,
+    },
+    /// Adds a rule, or changes the one with its id.
+    SaveRule {
+        rule: Rule,
+    },
+    RemoveRule {
+        id: String,
+    },
+    /// Begins a rule now, with this device if it needs one. Its conditions still count.
+    RunRule {
+        id: String,
+        device: Option<String>,
+    },
+    StopRule {
+        id: String,
+    },
+    /// Tells what a rule would do now, without doing it.
+    PreviewRule {
+        rule: Rule,
+        device: Option<String>,
     },
     /// Looks whether a backup can go onto a connected device, without changing anything.
     PlanRestore {
@@ -520,6 +541,7 @@ pub enum Reply {
     BackupContents(BackupContents),
     BackupItems(BackupPage),
     RestorePlan(Box<RestorePlan>),
+    RulePreview(Vec<String>),
     Outline(Outline),
     Assets {
         revision: u64,
@@ -672,6 +694,7 @@ pub struct Snapshot {
     pub drives: Vec<DriveSpace>,
     pub explorer: ExplorerState,
     pub backups: BackupsState,
+    pub rules: RulesState,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

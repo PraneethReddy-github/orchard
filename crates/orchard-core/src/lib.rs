@@ -22,6 +22,7 @@ pub mod product;
 pub mod protocol;
 pub mod replica;
 pub mod restore;
+pub mod rules;
 pub mod scan;
 pub mod source;
 pub mod store;

@@ -18,6 +18,7 @@ use orchard_service::importer::Importer;
 use orchard_service::keeper::Keeper;
 use orchard_service::menus::show_in_file_managers;
 use orchard_service::pasteboard::Pasteboard;
+use orchard_service::rules::Rules;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::space::Drives;
 use orchard_service::wireless::Wireless;
@@ -120,7 +121,18 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         paths.certificate(),
         tailscale.into(),
     );
+    let rules = Rules::new(
+        hub.clone(),
+        store.clone(),
+        importer.clone(),
+        keeper.clone(),
+        gallery.clone(),
+        exporter.clone(),
+        backups.clone(),
+        Duration::from_secs(5),
+    )?;
     let app = App {
+        rules: rules.clone(),
         backups: backups.clone(),
         drives: drives.clone(),
         hub: hub.clone(),
@@ -160,11 +172,13 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = drives.run() => {}
         () = backups.clone().run() => {}
         () = explorer.clone().run() => {}
+        () = rules.clone().run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     tracing::info!("service stopping");
+    rules.stop_all();
     importer.stop();
     keeper.stop_all();
     exporter.stop_and_wait();

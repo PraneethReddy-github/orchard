@@ -763,6 +763,9 @@ impl Importer {
         live.scan_due.insert(udid.into());
         drop(live);
         worker.wake.notify_one();
+        drop(workers);
+        // Whoever waits for the new list must not take the old problem for its end.
+        self.publish();
         Ok(())
     }
 

@@ -13,6 +13,7 @@ use orchard_core::protocol::{
     BackupsState, Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode,
     ExportState, Failure, Health, Imports, Snapshot, Upkeep, Wireless,
 };
+use orchard_core::rules::RulesState;
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use orchard_core::usage::Space;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -79,6 +80,7 @@ struct State {
     drives: Vec<DriveSpace>,
     explorer: ExplorerState,
     backups: BackupsState,
+    rules: RulesState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -121,6 +123,7 @@ impl Hub {
             drives: Vec::new(),
             explorer: ExplorerState::default(),
             backups: BackupsState::default(),
+            rules: RulesState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -140,6 +143,7 @@ impl Hub {
                 drives: Vec::new(),
                 explorer: ExplorerState::default(),
                 backups: BackupsState::default(),
+                rules: RulesState::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -192,6 +196,12 @@ impl Hub {
     pub fn set_backups(&self, backups: BackupsState) {
         let mut state = self.lock();
         state.backups = backups;
+        self.publish(&state);
+    }
+
+    pub fn set_rules(&self, rules: RulesState) {
+        let mut state = self.lock();
+        state.rules = rules;
         self.publish(&state);
     }
 
@@ -564,6 +574,7 @@ impl Hub {
                 wireless: state.wireless.clone(),
                 explorer: state.explorer.clone(),
                 backups: state.backups.clone(),
+                rules: state.rules.clone(),
                 export: state.export.clone(),
                 drives: state.drives.clone(),
             };

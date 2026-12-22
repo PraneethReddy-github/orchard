@@ -32,6 +32,7 @@ use crate::importer::Importer;
 use crate::keeper::Keeper;
 use crate::menus::show_in_file_managers;
 use crate::pasteboard::Pasteboard;
+use crate::rules::Rules;
 use crate::space::Drives;
 
 const MAX_CLIENTS: usize = 32;
@@ -53,6 +54,7 @@ pub struct App {
     pub exporter: Arc<Exporter>,
     pub explorer: Arc<Explorer>,
     pub exchange: Arc<Exchange>,
+    pub rules: Arc<Rules>,
     /// Makes the connection for phones try again.
     pub retry_wireless: Arc<Notify>,
     /// Where the desktop looks for programs to start with the session.
@@ -355,6 +357,16 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             .backups
             .items(&udid, &id, &of, offset, limit)
             .map(Reply::BackupItems),
+        Request::SaveRule { rule } => app.rules.save(&rule).map(|()| Reply::Done),
+        Request::RemoveRule { id } => app.rules.remove(&id).map(|()| Reply::Done),
+        Request::RunRule { id, device } => app.rules.run_now(&id, device).map(|()| Reply::Done),
+        Request::StopRule { id } => {
+            app.rules.stop(&id);
+            Ok(Reply::Done)
+        }
+        Request::PreviewRule { rule, device } => {
+            app.rules.preview(&rule, device).map(Reply::RulePreview)
+        }
         Request::PlanRestore {
             target,
             udid,

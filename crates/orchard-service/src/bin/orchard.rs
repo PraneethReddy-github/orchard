@@ -23,6 +23,7 @@ use orchard_core::protocol::{
     Reply, Request, Snapshot, Started, UsageReport, Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
+use orchard_core::rules::{Run, RunState};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
 use orchard_core::verify::{Depth, Problem, verify};
 use orchard_service::client::{Client, ClientError};
@@ -139,6 +140,9 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Things that happen by themselves. Without more it lists the rules and what they did.
+    #[command(subcommand)]
+    Rules(RulesCommand),
     /// Look at files on a device and copy them. Photos on a device are only read.
     #[command(subcommand)]
     Files(FilesCommand),
@@ -168,6 +172,32 @@ enum Command {
     /// Keep a second copy of an archive. Works offline and without the service.
     #[command(subcommand)]
     Replica(ReplicaCommand),
+}
+
+#[derive(Subcommand)]
+enum RulesCommand {
+    /// List rules and what happened.
+    List,
+    /// Begin a rule now and wait for its end. Exits with 2 if it did not do everything.
+    Run {
+        /// Name or identifier.
+        rule: String,
+        /// Identifier of the device, if several are connected.
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Stop a rule that is running.
+    Stop { rule: String },
+    /// Tell what a rule would do now, without doing it.
+    Preview {
+        rule: String,
+        #[arg(long)]
+        device: Option<String>,
+    },
+    /// Add or change a rule. Reads it as JSON, as `--json rules list` prints it.
+    Save,
+    /// Delete a rule and its history. Files stay as they are.
+    Remove { rule: String },
 }
 
 #[derive(Subcommand)]
@@ -655,6 +685,7 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 );
             }
         }
+        Command::Rules(command) => return rules(command, &mut client, &socket, json).await,
         Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
         Command::Phones => {
             let wireless = snapshot(&mut client).await?.wireless;
@@ -1305,6 +1336,106 @@ async fn backup_ended(socket: &Path, udid: &str, json: bool) -> anyhow::Result<B
         anyhow::bail!("{}", printable(problem));
     }
     Ok(state)
+}
+
+async fn rules(
+    command: RulesCommand,
+    client: &mut Client,
+    socket: &Path,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
+    let state = snapshot(client).await?.rules;
+    let find = |wanted: &str| {
+        let mut fitting = state
+            .rules
+            .iter()
+            .filter(|r| r.id == wanted || r.name.eq_ignore_ascii_case(wanted));
+        match (fitting.next(), fitting.next()) {
+            (Some(rule), None) => Ok(rule.clone()),
+            (None, _) => anyhow::bail!("no such rule, see: orchard rules list"),
+            _ => anyhow::bail!("several rules have this name, use the identifier"),
+        }
+    };
+    match command {
+        RulesCommand::List if json => print_json(&state)?,
+        RulesCommand::List => {
+            for rule in &state.rules {
+                let on = if rule.on { "on " } else { "off" };
+                println!("{on}  {}", printable(&rule.name));
+            }
+            for run in &state.runs {
+                println!("{}  {}", date(run.began), run_text(run));
+            }
+        }
+        RulesCommand::Run { rule, device } => {
+            let rule = find(&rule)?;
+            let before = state.runs.first().map_or(0, |run| run.id);
+            let request = Request::RunRule {
+                id: rule.id.clone(),
+                device,
+            };
+            client.call(request).await?;
+            let mut updates = Client::connect(socket).await?.subscribe().await?;
+            let run = loop {
+                let runs = updates.next().await?.rules.runs;
+                let ours = |run: &Run| run.rule == rule.id && run.id > before;
+                let ended = runs.into_iter().find(ours);
+                if let Some(run) = ended.filter(|run| run.state != RunState::Running) {
+                    break run;
+                }
+            };
+            if json {
+                print_json(&run)?;
+            } else {
+                println!("{}", run_text(&run));
+            }
+            if run.state != RunState::Done {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        RulesCommand::Stop { rule } => {
+            let id = find(&rule)?.id;
+            client.call(Request::StopRule { id }).await?;
+        }
+        RulesCommand::Preview { rule, device } => {
+            let rule = find(&rule)?;
+            let request = Request::PreviewRule { rule, device };
+            let Reply::RulePreview(lines) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&lines)?;
+            } else {
+                lines
+                    .iter()
+                    .for_each(|line| println!("{}", printable(line)));
+            }
+        }
+        RulesCommand::Save => {
+            let text = tokio::task::spawn_blocking(|| std::io::read_to_string(std::io::stdin()));
+            let rule = serde_json::from_str(&text.await??).context("this is no rule")?;
+            client.call(Request::SaveRule { rule }).await?;
+        }
+        RulesCommand::Remove { rule } => {
+            let id = find(&rule)?.id;
+            client.call(Request::RemoveRule { id }).await?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_text(run: &Run) -> String {
+    let state = match run.state {
+        RunState::Running => "running",
+        RunState::Done => "done",
+        RunState::NotNow => "not begun",
+        RunState::Failed => "did not finish",
+        RunState::NeedsPerson => "waits for you",
+        RunState::Stopped => "stopped",
+    };
+    let more = run.steps.iter().chain(&run.problem);
+    let more: Vec<_> = more.map(|text| printable(text)).collect();
+    format!("{}: {state}. {}", printable(&run.name), more.join(" "))
 }
 
 /// Waits until nothing is being done with the backups of the device.

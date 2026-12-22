@@ -16,6 +16,7 @@ use ksni::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use orchard_core::product;
 use orchard_core::protocol::{BackupWork, ExchangeState, Snapshot};
+use orchard_core::rules::RunState;
 use orchard_core::store::{JobState, JobSummary, Settings, WaitFor};
 use orchard_core::usage::Space;
 use tokio::sync::{mpsc, watch};
@@ -345,6 +346,8 @@ enum Subject {
     Exchange(String),
     /// A device or the drive of an archive.
     Space(String),
+    /// One time that a rule began.
+    Rule(i64),
     /// When a task for the backups of a device ended.
     Backup(String, i64),
 }
@@ -471,6 +474,22 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
         };
         Some((Subject::Backup(udid.clone(), end.at), notice))
     }));
+    found.extend(now.rules.runs.iter().filter_map(|run| {
+        let (title, body) = match (run.state, &run.problem) {
+            (RunState::Done, _) if run.tell => ("A rule is done", run.steps.join(" ")),
+            (RunState::Failed, Some(problem)) => ("A rule did not finish", problem.clone()),
+            (RunState::NeedsPerson, Some(problem)) => ("A rule needs you", problem.clone()),
+            _ => return None,
+        };
+        let notice = Notice {
+            title,
+            body: format!("{}: {}", plain(&run.name), plain(&body)),
+            important: run.state != RunState::Done,
+            waits: false,
+            page: Page::Last,
+        };
+        Some((Subject::Rule(run.id), notice))
+    }));
     let low = |id: &str, title, space: Space, name: String| {
         let free = space.free as f64 / 1e9;
         let notice = Notice {
@@ -521,6 +540,7 @@ fn news(before: &Snapshot, after: &Snapshot) -> Vec<(Subject, Notice)> {
         Subject::Exchange(id) => {
             notice.waits || before.wireless.exchanges.iter().any(|e| e.id == *id)
         }
+        Subject::Rule(id) => before.rules.runs.iter().any(|run| run.id == *id),
         // These are only known since the service started.
         Subject::Request(_) | Subject::Space(_) | Subject::Backup(..) => true,
     };
@@ -1037,6 +1057,7 @@ mod tests {
         BackupEnd, BackupsState, Bus, ClipboardState, DesktopState, DriveSpace, Exchanged,
         ExportState, Imports, PhoneRequest, Upkeep, Wireless,
     };
+    use orchard_core::rules::RulesState;
 
     use super::*;
 
@@ -1056,6 +1077,7 @@ mod tests {
             drives: Vec::new(),
             explorer: ExplorerState::default(),
             backups: BackupsState::default(),
+            rules: RulesState::default(),
         }
     }
 

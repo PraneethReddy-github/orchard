@@ -53,6 +53,7 @@ const snapshot: Snapshot = {
   desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
   drives: [],
   backups: { folder: null, made: [], task: null, ended: {} },
+  rules: { rules: [], runs: [] },
   explorer: { home: '/home/me', changes: 0, copy: null, mounts: [], bookmarks: [] },
   export: { folder: '', task: null, plan: null, result: null, problem: null },
   upkeep: { replicas: [], folders: {} },

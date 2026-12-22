@@ -13,6 +13,7 @@ use orchard_core::protocol::{
     ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, FolderState, PictureSize,
     Reply, Request, Snapshot, Started, What,
 };
+use orchard_core::rules::{Action, Rule, Run, RunState, Trigger};
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::backups::Backups;
 use orchard_service::client::{Client, ClientError, Updates};
@@ -24,6 +25,7 @@ use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
+use orchard_service::rules::Rules;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
 use orchard_service::space::Drives;
@@ -82,20 +84,33 @@ impl Service {
             dir.join("outgoing"),
         )
         .unwrap();
+        let backups = Backups::new(
+            hub.clone(),
+            bus.clone(),
+            store.clone(),
+            dir.join("backup-scratch"),
+        )
+        .unwrap();
+        let rules = Rules::new(
+            hub.clone(),
+            store.clone(),
+            importer.clone(),
+            keeper.clone(),
+            gallery.clone(),
+            exporter.clone(),
+            backups.clone(),
+            pause,
+        )
+        .unwrap();
         let app = App {
+            rules: rules.clone(),
             drives: drives.clone(),
             hub: hub.clone(),
             importer: importer.clone(),
             gallery,
             pasteboard,
             keeper,
-            backups: Backups::new(
-                hub.clone(),
-                bus.clone(),
-                store.clone(),
-                dir.join("backup-scratch"),
-            )
-            .unwrap(),
+            backups,
             exporter,
             explorer,
             exchange,
@@ -110,6 +125,7 @@ impl Service {
         let mut tasks = JoinSet::new();
         tasks.spawn(server::serve(listener, app, owner));
         tasks.spawn(drives.run());
+        tasks.spawn(rules.run());
         tasks.spawn(hub.run());
         tasks.spawn(importer.run());
         Self {
@@ -1172,4 +1188,365 @@ async fn usage_measures_only_drives_that_are_there() {
     let away = usage().await;
     assert_eq!(away.archives[0].usage.all, first.archives[0].usage.all);
     until(&mut updates, |s| s.drives.is_empty()).await;
+}
+
+const RULE: &str = "6b1f3a52-58a5-4f0e-9d25-0c7e0e2f6a11";
+
+fn rule(trigger: Trigger, actions: Vec<Action>) -> Request {
+    let rule = Rule {
+        id: RULE.into(),
+        name: "Evening".into(),
+        on: true,
+        trigger,
+        conditions: Vec::new(),
+        actions,
+    };
+    Request::SaveRule { rule }
+}
+
+/// Waits for the end of the newest of this many runs.
+async fn run_ended(updates: &mut Updates, count: usize) -> Run {
+    let ended =
+        |s: &Snapshot| s.rules.runs.len() == count && s.rules.runs[0].state != RunState::Running;
+    let snapshot = until(updates, ended).await;
+    snapshot.rules.runs[0].clone()
+}
+
+fn all_files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut waiting = vec![folder.to_owned()];
+    while let Some(inside) = waiting.pop() {
+        for entry in std::fs::read_dir(inside).unwrap() {
+            let entry = entry.unwrap();
+            // Records of the archive itself.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match entry.file_type().unwrap().is_dir() {
+                true => waiting.push(entry.path()),
+                false => found.push(entry.path()),
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_whole_routine_runs_twice_without_doubles() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let (copy, sorted) = (
+        files.dir.path().join("copy"),
+        files.dir.path().join("sorted"),
+    );
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::create_dir_all(&sorted).unwrap();
+    let add = Request::AddReplica {
+        archive: archive.id.clone(),
+        path: copy.to_str().unwrap().into(),
+        confirmed: true,
+    };
+    let Reply::Replica(replica) = service.call(add).await.unwrap() else {
+        panic!("wrong reply")
+    };
+    let device = Some(PHONE.to_owned());
+    let actions = vec![
+        Action::Import {
+            archive: archive.id.clone(),
+        },
+        Action::Check {
+            folder: archive.id.clone(),
+        },
+        Action::Organize {
+            folder: sorted.to_str().unwrap().into(),
+            template: "{year}/{name}".into(),
+        },
+        Action::Replicate {
+            replica: replica.id.clone(),
+        },
+        Action::Check {
+            folder: replica.id.clone(),
+        },
+        Action::Notify,
+    ];
+    let save = rule(
+        Trigger::Connected {
+            device: device.clone(),
+        },
+        actions,
+    );
+    service.call(save).await.unwrap();
+    let now = || Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+
+    // Nobody looked at the second copy yet, so everything before it is done and it is not.
+    service.call(now()).await.unwrap();
+    let run = run_ended(&mut updates, 1).await;
+    assert_eq!(
+        (run.state, run.steps.len()),
+        (RunState::NeedsPerson, 3),
+        "{run:?}"
+    );
+    assert!(all_files(&copy).is_empty());
+    let id = replica.id.clone();
+    let preview = Request::PreviewReplica {
+        id: id.clone(),
+        contents: true,
+    };
+    service.call(preview).await.unwrap();
+    let plan = until(&mut updates, |s| {
+        s.upkeep.folders.get(&id).is_some_and(|f| f.plan.is_some())
+    })
+    .await;
+    let plan = plan.upkeep.folders[&id].plan.unwrap().number;
+    let apply = Request::ApplyReplica {
+        id: id.clone(),
+        plan,
+        displace: false,
+    };
+    service.call(apply).await.unwrap();
+    until(&mut updates, |s| {
+        s.upkeep
+            .folders
+            .get(&id)
+            .is_some_and(|f| f.synced.is_some() && f.task.is_none())
+    })
+    .await;
+
+    // From here on a new photo and the cable are enough.
+    files.write("IMG_0003.JPG", 3000);
+    service.bus.detach(PHONE);
+    until(&mut updates, |s| s.connected.is_empty()).await;
+    service.bus.attach(files.device(0));
+    let run = run_ended(&mut updates, 2).await;
+    assert_eq!((run.state, run.steps.len()), (RunState::Done, 5), "{run:?}");
+    let after = [files.archive(), copy, sorted].map(|folder| all_files(&folder));
+    assert_eq!(after.each_ref().map(Vec::len), [4, 4, 4], "{after:#?}");
+
+    service.call(now()).await.unwrap();
+    let run = run_ended(&mut updates, 3).await;
+    assert_eq!(run.state, RunState::Done, "{run:?}");
+    let folders = [
+        files.archive(),
+        files.dir.path().join("copy"),
+        files.dir.path().join("sorted"),
+    ];
+    assert_eq!(folders.each_ref().map(|folder| all_files(folder)), after);
+
+    // Taken while the phone stays connected, so the last list of it does not have it. And one
+    // copy got another date, which is no reason to stop.
+    files.write("IMG_0004.JPG", 4000);
+    let touched = std::fs::File::options().write(true).open(&after[1][0]);
+    let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    touched.unwrap().set_modified(past).unwrap();
+    service.call(now()).await.unwrap();
+    let run = run_ended(&mut updates, 4).await;
+    assert_eq!(run.state, RunState::Done, "{run:?}");
+    assert_eq!(folders.map(|folder| all_files(&folder).len()), [5, 5, 5]);
+    files.assert_arrived();
+}
+
+fn import_rule(archive: &ArchiveRecord) -> Request {
+    let archive = archive.id.clone();
+    let connected = Trigger::Connected { device: None };
+    rule(connected, vec![Action::Import { archive }])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_does_not_call_an_import_whole_while_another_one_is_paused() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 40).await;
+    service.call(import_rule(&archive)).await.unwrap();
+    let id = service.import(&archive).await.unwrap();
+    half_way(&mut updates).await;
+    service
+        .call(Request::PauseImport { job: id })
+        .await
+        .unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Paused)).await;
+    files.write("IMG_0009.JPG", 3000);
+    let run = Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+    service.call(run.clone()).await.unwrap();
+    let ended = run_ended(&mut updates, 1).await;
+    assert_eq!(ended.state, RunState::NeedsPerson, "{ended:?}");
+    service
+        .call(Request::ResumeImport { job: id })
+        .await
+        .unwrap();
+    service.call(run).await.unwrap();
+    let ended = run_ended(&mut updates, 2).await;
+    assert_eq!(ended.state, RunState::Done, "{ended:?}");
+    files.assert_arrived();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_up_during_a_run_begins_one_more() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 40).await;
+    service.call(import_rule(&archive)).await.unwrap();
+    let run = Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+    service.call(run).await.unwrap();
+    half_way(&mut updates).await;
+    service.bus.detach(PHONE);
+    until(&mut updates, |s| s.connected.is_empty()).await;
+    service.bus.attach(files.device(0));
+    let ended = run_ended(&mut updates, 2).await;
+    assert_eq!(ended.state, RunState::Done, "{ended:?}");
+    files.assert_arrived();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_waits_a_while_for_a_drive() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let folder = archive.id.clone();
+    let check = rule(
+        Trigger::Network { name: "x".into() },
+        vec![Action::Check { folder }],
+    );
+    service.call(check).await.unwrap();
+    let path = Path::new(&archive.path);
+    let away = path.with_extension("away");
+    std::fs::rename(path, &away).unwrap();
+    let run = Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+    service.call(run.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::rename(&away, path).unwrap();
+    let ended = run_ended(&mut updates, 1).await;
+    assert_eq!(ended.state, RunState::Done, "{ended:?}");
+
+    std::fs::rename(path, &away).unwrap();
+    service.call(run).await.unwrap();
+    let ended = run_ended(&mut updates, 2).await;
+    assert_eq!(ended.state, RunState::Failed);
+    assert!(ended.problem.unwrap().contains("Is its drive connected?"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_cannot_update_the_second_copy_of_another_archive() {
+    let files = Files::new();
+    let (service, _updates, archive) = ready(&files, 0).await;
+    let folder = |name: &str| {
+        let path = files.dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let add = Request::AddArchive {
+        path: folder("other"),
+    };
+    let Reply::Archive(other) = service.call(add).await.unwrap() else {
+        panic!("wrong reply")
+    };
+    let add = Request::AddReplica {
+        archive: other.id.clone(),
+        path: folder("copy"),
+        confirmed: true,
+    };
+    let Reply::Replica(replica) = service.call(add).await.unwrap() else {
+        panic!("wrong reply")
+    };
+    let save = |archive: &ArchiveRecord| {
+        let archive = archive.id.clone();
+        let replica = replica.id.clone();
+        let connected = Trigger::Connected { device: None };
+        rule(
+            connected,
+            vec![Action::Import { archive }, Action::Replicate { replica }],
+        )
+    };
+    assert!(service.call(save(&archive)).await.is_err());
+    service.call(save(&other)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_or_stopped_rule_says_so_and_can_begin_again() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 40).await;
+    let import = vec![
+        Action::Import {
+            archive: archive.id.clone(),
+        },
+        Action::Notify,
+    ];
+    let connected = Trigger::Connected { device: None };
+    service.call(rule(connected, import)).await.unwrap();
+    let run = Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+    service.call(run.clone()).await.unwrap();
+    half_way(&mut updates).await;
+    let again = service.call(run.clone()).await;
+    assert!(matches!(again, Err(ClientError::Refused(f)) if f.code == ErrorCode::Busy));
+    service
+        .call(Request::StopRule { id: RULE.into() })
+        .await
+        .unwrap();
+    // The last word on both can come at once.
+    until(&mut updates, |s| {
+        s.rules.runs[0].state == RunState::Stopped && s.imports.jobs[0].state == JobState::Cancelled
+    })
+    .await;
+
+    service.call(run).await.unwrap();
+    until(&mut updates, |s| s.rules.runs[0].state == RunState::Running).await;
+    half_way(&mut updates).await;
+    service.bus.detach(PHONE);
+    drop(service);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let service = Service::start(files.dir.path(), Arc::default());
+    let mut updates = service.updates().await;
+    let cut = until(&mut updates, |s| !s.rules.runs.is_empty()).await;
+    assert_eq!(cut.rules.runs[0].state, RunState::Failed);
+    // The device is there again, so the rule begins and follows the import that was cut off.
+    service.bus.attach(files.device(0));
+    let run = run_ended(&mut updates, 3).await;
+    assert_eq!(run.state, RunState::Done, "{run:?}");
+    files.assert_arrived();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damage_ends_a_rule_before_the_second_copy() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let photo = files
+        .archive()
+        .join("Test phone HONE/DCIM/100APPLE/IMG_0001.HEIC");
+    std::fs::write(&photo, vec![9u8; 1000]).unwrap();
+    let actions = vec![
+        Action::Check {
+            folder: archive.id.clone(),
+        },
+        Action::Replicate {
+            replica: "none".into(),
+        },
+    ];
+    service
+        .call(rule(Trigger::Daily { minute: 0 }, actions))
+        .await
+        .unwrap();
+    let run = Request::RunRule {
+        id: RULE.into(),
+        device: None,
+    };
+    service.call(run).await.unwrap();
+    let run = run_ended(&mut updates, 1).await;
+    assert_eq!((run.state, run.steps.len()), (RunState::Failed, 0));
+    assert!(run.problem.unwrap().contains("missing or damaged"));
 }

@@ -17,6 +17,7 @@ use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::keeper::Keeper;
 use orchard_service::pasteboard::Pasteboard;
+use orchard_service::rules::Rules;
 use orchard_service::server::{self, App, InstanceLock};
 use orchard_service::simulation::{Device, SimulatedBus};
 use orchard_service::space::Drives;
@@ -91,6 +92,24 @@ impl Fixture {
             dir.path().join("outgoing"),
         )
         .unwrap();
+        let backups = Backups::new(
+            hub.clone(),
+            bus.clone(),
+            store.clone(),
+            dir.path().join("backup-scratch"),
+        )
+        .unwrap();
+        let rules = Rules::new(
+            hub.clone(),
+            store.clone(),
+            importer.clone(),
+            keeper.clone(),
+            gallery.clone(),
+            exporter.clone(),
+            backups.clone(),
+            Duration::from_millis(20),
+        )
+        .unwrap();
         let app = App {
             drives,
             hub: hub.clone(),
@@ -98,13 +117,8 @@ impl Fixture {
             gallery,
             pasteboard,
             keeper,
-            backups: Backups::new(
-                hub.clone(),
-                bus.clone(),
-                store.clone(),
-                dir.path().join("backup-scratch"),
-            )
-            .unwrap(),
+            backups,
+            rules,
             exporter,
             explorer,
             exchange,

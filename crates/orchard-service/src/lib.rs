@@ -14,6 +14,7 @@ pub mod keeper;
 pub mod menus;
 mod pack;
 pub mod pasteboard;
+pub mod rules;
 pub mod server;
 #[cfg(feature = "simulation")]
 pub mod simulation;

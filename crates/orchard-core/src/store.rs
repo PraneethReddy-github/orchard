@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::device::Facts;
 
 mod imports;
+mod rules;
 mod upkeep;
 mod wireless;
 
@@ -27,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_upkeep.sql"),
     include_str!("../migrations/0005_wireless.sql"),
     include_str!("../migrations/0006_space.sql"),
+    include_str!("../migrations/0007_rules.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
