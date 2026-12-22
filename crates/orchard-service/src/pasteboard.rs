@@ -218,6 +218,7 @@ impl Pasteboard {
             }
             other => (other.to_string(), RETRY),
         };
+        tracing::info!(reason, "the clipboard cannot be watched");
         lock(&self.inner).access = ClipboardAccess::Unavailable { reason };
         pause
     }

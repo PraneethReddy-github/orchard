@@ -1,5 +1,6 @@
 /** Runs the real desktop app on a private display and drives it through WebDriver. */
 import { spawn, spawnSync } from "node:child_process";
+import { openSync } from "node:fs";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -122,6 +123,7 @@ export class App {
       join(bin, "orchardd"),
       ["--simulate", script],
       this.headless ? { ...this.env, DISPLAY: "" } : this.env,
+      openSync(join(this.home, "service.log"), "a"),
     );
     await until("the service", () =>
       this.cli("health").then((r) => r.code === 0),
@@ -155,10 +157,10 @@ export class App {
     return spawnSync("xclip", args, { env: this.env }).stdout.toString();
   }
 
-  #spawn(command, args, env = this.env) {
+  #spawn(command, args, env = this.env, log = "ignore") {
     const child = spawn(command, args, {
       env,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", log],
       detached: true,
     });
     child.on("error", (error) => console.error(`${command}: ${error.message}`));
@@ -332,13 +334,15 @@ export class App {
     const files = [join(this.home, "before.png"), join(this.home, "after.png")];
     await writeFile(files[0], Buffer.from(before, "base64"));
     await writeFile(files[1], Buffer.from(after, "base64"));
-    const { stderr } = spawnSync("compare", [
-      "-metric",
-      "AE",
+    // Text that is cut off at the edge of a scrolled area flickers there in a single row, so
+    // only what is at least two rows high counts.
+    const { stdout, stderr } = spawnSync("convert", [
       ...files,
-      "null:",
+      ...["-compose", "difference", "-composite", "-colorspace", "gray"],
+      ...["-threshold", "0", "-morphology", "Erode", "Rectangle:1x2"],
+      ...["-format", "%[fx:mean*w*h]", "info:"],
     ]);
-    const count = Number.parseFloat(stderr.toString());
+    const count = Number.parseFloat(stdout.toString());
     if (Number.isNaN(count))
       throw new Error(`could not compare pictures: ${stderr.toString()}`);
     return count;
