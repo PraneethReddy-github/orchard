@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,12 +137,12 @@ impl Desk {
 
     async fn until(&mut self, wanted: impl Fn(&Shown) -> bool) -> Shown {
         let found = self.updates.wait_for(|s| wanted(&s.wireless));
-        let found = tokio::time::timeout(Duration::from_secs(10), found).await;
-        found
-            .expect("the expected state never arrived")
-            .unwrap()
-            .wireless
-            .clone()
+        let is_found = tokio::time::timeout(Duration::from_secs(10), found)
+            .await
+            .is_ok();
+        let shown = self.updates.borrow().wireless.clone();
+        assert!(is_found, "the expected state never arrived, only {shown:?}");
+        shown
     }
 
     async fn pair(&mut self, phone: &mut Phone, rights: Rights) -> String {
@@ -251,9 +252,17 @@ impl Phone {
     }
 }
 
+/// Below the ports that the system gives to connections, because one of those could take it
+/// before the service listens. The process number keeps test programs apart.
 fn free_port() -> u16 {
-    let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    socket.local_addr().unwrap().port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let step = std::process::id() * 50 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 10_000 + u16::try_from(step % 20_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn text_of(fake: &Fake) -> Option<String> {
