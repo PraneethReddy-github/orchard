@@ -30,6 +30,7 @@ use orchard_service::client::{Client, ClientError};
 use orchard_service::desktop::tell_once;
 use orchard_service::importer::usable_folder;
 use orchard_service::keeper::{CLOCK_SLACK_NS, run_name};
+use orchard_service::units;
 use serde::Serialize;
 
 const UNEXPECTED: &str = "the service sent an unexpected reply";
@@ -63,6 +64,11 @@ enum Command {
     Health,
     /// Look for common reasons why a device or an import does not work.
     Diagnose,
+    /// Let systemd start the service with every session, and look each hour that it runs.
+    Background {
+        /// Without it the state is shown.
+        switch: Option<Switch>,
+    },
     /// List connected and remembered devices.
     Devices {
         /// Show full device identifiers.
@@ -500,10 +506,15 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
     if let Command::Replica(command) = &options.command {
         return replicate(command, json);
     }
+    if let Command::Background { switch } = options.command {
+        return background(switch, json);
+    }
     let socket = Paths::from_env()?.socket();
     let mut client = Client::connect(&socket).await?;
     match options.command {
-        Command::Verify { .. } | Command::Replica(_) => unreachable!("handled without the service"),
+        Command::Verify { .. } | Command::Replica(_) | Command::Background { .. } => {
+            unreachable!("handled without the service")
+        }
         Command::Scan { device } => {
             let udid = device.find(&mut client).await?;
             let before = media(&snapshot(&mut client).await?, &udid).0;
@@ -1336,6 +1347,30 @@ async fn backup_ended(socket: &Path, udid: &str, json: bool) -> anyhow::Result<B
         anyhow::bail!("{}", printable(problem));
     }
     Ok(state)
+}
+
+fn background(switch: Option<Switch>, json: bool) -> anyhow::Result<ExitCode> {
+    let folder = Paths::from_env()?.units;
+    match switch {
+        Some(Switch::On) => {
+            anyhow::ensure!(
+                !units::is_in_image(&std::env::current_exe()?),
+                "an AppImage has no lasting place for the service; use the switch in the settings"
+            );
+            let program = std::env::current_exe()?.with_file_name("orchardd");
+            anyhow::ensure!(program.is_file(), "{} is missing", program.display());
+            units::turn_on(&folder, &program, &units::systemctl)?;
+        }
+        Some(Switch::Off) => units::turn_off(&folder, &units::systemctl)?,
+        None => {}
+    }
+    let on = units::are_on(&folder, &units::systemctl)?;
+    if json {
+        print_json(&serde_json::json!({ "background": on }))?;
+    } else {
+        println!("{}", if on { "on" } else { "off" });
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn rules(

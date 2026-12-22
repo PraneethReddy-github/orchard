@@ -34,6 +34,7 @@ use crate::menus::show_in_file_managers;
 use crate::pasteboard::Pasteboard;
 use crate::rules::Rules;
 use crate::space::Drives;
+use crate::units;
 
 const MAX_CLIENTS: usize = 32;
 const MAX_RUNNING: usize = 8;
@@ -59,6 +60,7 @@ pub struct App {
     pub retry_wireless: Arc<Notify>,
     /// Where the desktop looks for programs to start with the session.
     pub autostart: PathBuf,
+    pub units: PathBuf,
     pub shared: PathBuf,
 }
 
@@ -427,6 +429,13 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
                     let _ = show_in_file_managers(&app.shared, was_shown);
                 }
                 return Err(failure);
+            }
+            // Whoever switches this off does not want the other way either.
+            if was_on
+                && !is_on
+                && let Err(error) = units::turn_off(&app.units, &units::systemctl)
+            {
+                tracing::warn!(%error, "the units of systemd could not be switched off");
             }
             pasteboard.configure()?;
             Ok(Reply::Done)

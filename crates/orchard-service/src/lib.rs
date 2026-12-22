@@ -19,4 +19,5 @@ pub mod server;
 #[cfg(feature = "simulation")]
 pub mod simulation;
 pub mod space;
+pub mod units;
 pub mod wireless;

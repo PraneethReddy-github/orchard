@@ -14,6 +14,8 @@ pub struct Paths {
     pub runtime: PathBuf,
     /// Entries here are started with the session.
     pub autostart: PathBuf,
+    /// Where systemd looks for units of this user.
+    pub units: PathBuf,
     /// Where other programs of this user look for data, such as menu entries.
     pub shared: PathBuf,
     /// Files from phones go here unless the user chooses another folder.
@@ -44,6 +46,7 @@ impl Paths {
             runtime: runtime.join(SLUG),
             received: usual_folder(&home, &config),
             autostart: config.join("autostart"),
+            units: config.join("systemd/user"),
         })
     }
 
@@ -53,6 +56,7 @@ impl Paths {
             cache: root.join("cache"),
             runtime: root.join("run"),
             autostart: root.join("autostart"),
+            units: root.join("units"),
             shared: root.join("share"),
             received: root.join("received"),
         }

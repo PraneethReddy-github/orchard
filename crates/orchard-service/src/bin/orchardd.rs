@@ -145,6 +145,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         exchange,
         retry_wireless: wireless.retry(),
         autostart: paths.autostart.clone(),
+        units: paths.units.clone(),
         shared: paths.shared.clone(),
     };
     let listener = server::bind(&paths.socket(), lock)?;

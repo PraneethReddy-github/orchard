@@ -124,6 +124,7 @@ impl Fixture {
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.path().join("autostart"),
+            units: dir.path().join("units"),
             shared: dir.path().join("share"),
         };
         let lock = InstanceLock::acquire(&dir.path().join("lock"))
