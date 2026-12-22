@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use orchard_core::device::{BusEvent, DeviceBus, DeviceError, Facts, Link, Report, Trust};
-use orchard_core::source::{FolderSource, Meta, Source, SourceError};
+use orchard_core::device::{
+    BusEvent, DeviceBus, DeviceError, Facts, Link, Report, SharingApp, Trust,
+};
+use orchard_core::explore::Computer;
+use orchard_core::source::{Folder, FolderSource, Meta, Source, SourceError};
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
@@ -25,6 +28,9 @@ pub struct Device {
     /// Folder that stands in for the device's media.
     #[serde(default)]
     pub media: Option<PathBuf>,
+    /// Folder with one folder for each app that shares its documents.
+    #[serde(default)]
+    pub apps: Option<PathBuf>,
     /// Pause before every 256 KiB, to make copies observable.
     #[serde(default)]
     pub chunk_delay_ms: u64,
@@ -117,6 +123,27 @@ impl SimulatedBus {
             .ok_or(DeviceError::Gone)
     }
 
+    fn folder(
+        &self,
+        udid: &str,
+        which: impl FnOnce(&Device) -> Option<PathBuf>,
+    ) -> Result<PathBuf, SourceError> {
+        self.attached(udid, |d| {
+            (d.device.trust == Trust::Trusted).then(|| which(&d.device))
+        })
+        .map_err(|_| SourceError::Gone)?
+        .ok_or(SourceError::Locked)?
+        .ok_or(SourceError::Denied)
+    }
+
+    fn media(&self, udid: &str, folder: PathBuf) -> SimulatedMedia {
+        SimulatedMedia {
+            folder: FolderSource::new(folder),
+            devices: self.devices.clone(),
+            udid: udid.to_owned(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Vec<Simulated>> {
         self.devices
             .lock()
@@ -193,17 +220,32 @@ impl DeviceBus for SimulatedBus {
     }
 
     async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
-        let folder = self
-            .attached(udid, |d| {
-                (d.device.trust == Trust::Trusted).then(|| d.device.media.clone())
+        let folder = self.folder(udid, |device| device.media.clone())?;
+        Ok(Box::new(self.media(udid, folder)))
+    }
+
+    async fn apps(&self, udid: &str) -> Result<Vec<SharingApp>, SourceError> {
+        let Ok(folder) = self.folder(udid, |device| device.apps.clone()) else {
+            return self
+                .folder(udid, |_| Some(PathBuf::new()))
+                .map(|_| Vec::new());
+        };
+        let mut names = FolderSource::new(folder).list("")?;
+        names.sort();
+        Ok(names
+            .into_iter()
+            .map(|name| SharingApp {
+                id: name.clone(),
+                name,
             })
-            .map_err(|_| SourceError::Gone)?
-            .ok_or(SourceError::Locked)?
-            .ok_or(SourceError::Denied)?;
-        Ok(Box::new(SimulatedMedia {
-            folder: FolderSource::new(folder),
-            devices: self.devices.clone(),
-            udid: udid.to_owned(),
+            .collect())
+    }
+
+    async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError> {
+        let folder = self.folder(udid, |device| device.apps.clone())?.join(app);
+        Ok(Box::new(SimulatedApp {
+            computer: Computer::default(),
+            media: self.media(udid, folder),
         }))
     }
 }
@@ -257,5 +299,71 @@ impl Source for SimulatedMedia {
             sink(chunk)
         })?;
         cut.map_or(Ok(()), Err)
+    }
+}
+
+struct SimulatedApp {
+    computer: Computer,
+    media: SimulatedMedia,
+}
+
+impl SimulatedApp {
+    fn real(&self, path: &str) -> Result<String, SourceError> {
+        let delay = self.media.check()?;
+        std::thread::sleep(Duration::from_millis(delay));
+        let path = self.media.folder.root().join(path);
+        Ok(path.to_string_lossy().trim_start_matches('/').to_owned())
+    }
+}
+
+impl Source for SimulatedApp {
+    fn list(&mut self, folder: &str) -> Result<Vec<String>, SourceError> {
+        self.media.list(folder)
+    }
+
+    fn stat(&mut self, path: &str) -> Result<Meta, SourceError> {
+        self.media.stat(path)
+    }
+
+    fn read(
+        &mut self,
+        path: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), SourceError> {
+        self.media.read(path, offset, sink)
+    }
+}
+
+impl Folder for SimulatedApp {
+    fn make_folder(&mut self, path: &str) -> Result<(), SourceError> {
+        self.computer.make_folder(&self.real(path)?)
+    }
+
+    fn create(&mut self, path: &str) -> Result<(), SourceError> {
+        self.computer.create(&self.real(path)?)
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), SourceError> {
+        self.real("")?;
+        self.computer.append(bytes)
+    }
+
+    fn finish(&mut self, modified_ns: i64) -> Result<(), SourceError> {
+        self.computer.finish(modified_ns)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), SourceError> {
+        self.computer.rename(&self.real(from)?, &self.real(to)?)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<(), SourceError> {
+        let real = PathBuf::from(format!("/{}", self.real(path)?));
+        let removed = if real.is_dir() {
+            std::fs::remove_dir_all(real)
+        } else {
+            std::fs::remove_file(real)
+        };
+        removed.map_err(|error| SourceError::Failed(error.to_string()))
     }
 }

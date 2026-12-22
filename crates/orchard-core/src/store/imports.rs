@@ -286,6 +286,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The key of the item that a file on a device belongs to.
+    pub fn asset_at(&self, device: &str, path: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT asset FROM source_file WHERE device = ?1 AND path = ?2",
+                [device, path],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn save_hints(&self, device: &str, hints: &Hints) -> Result<(), StoreError> {
         self.db.execute(
             "UPDATE scan SET hints = ?2 WHERE device = ?1",

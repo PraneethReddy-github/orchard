@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { useEffect, useRef, useState } from 'react'
 import type { Failure } from './bindings/Failure'
+import type { FilePlace } from './bindings/FilePlace'
 import type { Reply } from './bindings/Reply'
 import type { Request } from './bindings/Request'
 import type { Snapshot } from './bindings/Snapshot'
@@ -35,8 +36,8 @@ export function useDroppedFiles(take: (paths: string[], x: number, y: number) =>
     const stop = listen<{ paths: string[]; position: { x: number; y: number } }>(
       'tauri://drag-drop',
       ({ payload: { paths, position } }) => {
-        const scale = window.devicePixelRatio
-        if (paths.length > 0) latest.current(paths, position.x / scale, position.y / scale)
+        // GTK already counts in the units of the page, whatever the scale of the display.
+        if (paths.length > 0) latest.current(paths, position.x, position.y)
       },
     )
     return () => {
@@ -50,6 +51,11 @@ export function useDroppedFiles(take: (paths: string[], x: number, y: number) =>
 /** Opens a saved original in another program, or shows it in the file manager. */
 export function openSaved(archive: string, path: string, reveal: boolean): Promise<null> {
   return invoke<null>('open_saved', { archive, path, reveal })
+}
+
+/** Opens a file in another program, from a private copy if it is on a device. */
+export function openFile(place: FilePlace, path: string, reveal: boolean): Promise<null> {
+  return invoke<null>('open_file', { place, path, reveal })
 }
 
 /** Reports the page that a shortcut or the tray asks for, also the one this window was started with. */

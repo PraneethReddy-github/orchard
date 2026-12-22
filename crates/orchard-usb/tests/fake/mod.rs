@@ -31,6 +31,8 @@ use tokio_rustls::rustls::{self, DigitallySignedStruct, DistinguishedName, Signa
 pub const LOCKDOWN_PORT: u16 = 62078;
 pub const AFC_PORT: u16 = 50001;
 pub const DIAGNOSTICS_PORT: u16 = 50002;
+const HOUSE_ARREST_PORT: u16 = 50003;
+const APPS_PORT: u16 = 50004;
 pub const STEP: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -188,6 +190,8 @@ pub struct Afc {
     pub closed: usize,
     pub cut: Option<Cut>,
     pub sessions: usize,
+    /// Largest file that can be written.
+    pub room: usize,
     handles: HashMap<u64, Handle>,
     next_fd: u64,
 }
@@ -199,7 +203,12 @@ const OP_READ_DIR: u64 = 3;
 const OP_GET_FILE_INFO: u64 = 0x0a;
 const OP_FILE_OPEN: u64 = 0x0d;
 const OP_FILE_OPEN_RES: u64 = 0x0e;
+const OP_MAKE_DIR: u64 = 0x09;
 const OP_READ: u64 = 0x0f;
+const OP_WRITE: u64 = 0x10;
+const OP_RENAME: u64 = 0x18;
+const OP_SET_FILE_TIME: u64 = 0x1e;
+const OP_REMOVE_ALL: u64 = 0x22;
 const OP_FILE_SEEK: u64 = 0x11;
 const OP_FILE_TELL: u64 = 0x12;
 const OP_FILE_TELL_RESULT: u64 = 0x13;
@@ -210,6 +219,7 @@ const E_IS_DIR: u64 = 9;
 const E_DENIED: u64 = 10;
 const E_INVALID: u64 = 7;
 const E_UNSUPPORTED: u64 = 15;
+const E_NO_SPACE: u64 = 18;
 
 enum Answer {
     Send(Vec<u8>),
@@ -259,12 +269,84 @@ impl Afc {
         self.handles.len()
     }
 
-    fn handle(&mut self, session: usize, number: u64, op: u64, head: &[u8]) -> Answer {
+    /// What only the documents of an app allow. Like a device, this replaces and accepts
+    /// without a warning.
+    fn change(&mut self, number: u64, op: u64, head: &[u8], body: &[u8]) -> Option<Answer> {
+        const DOCUMENTS: &str = "/Documents/";
+        let done = match op {
+            OP_WRITE => {
+                let path = self.handles.get(&word(head, 0)?)?.path.clone();
+                let Some(Node::File { data, .. }) = self.tree.get_mut(&path) else {
+                    return Some(status(number, E_NOT_FOUND));
+                };
+                if data.len() + body.len() > self.room {
+                    E_NO_SPACE
+                } else {
+                    Arc::make_mut(data).extend_from_slice(body);
+                    0
+                }
+            }
+            OP_MAKE_DIR => {
+                let path = c_string(head);
+                if !path.starts_with(DOCUMENTS) {
+                    return Some(status(number, E_DENIED));
+                }
+                self.tree.entry(path).or_insert(Node::Dir { mtime_ns: 0 });
+                0
+            }
+            OP_RENAME => {
+                let text = c_string(head);
+                let (from, to) = text.split_once('\0')?;
+                if !from.starts_with(DOCUMENTS) || !to.starts_with(DOCUMENTS) {
+                    return Some(status(number, E_DENIED));
+                }
+                match self.tree.remove(from) {
+                    Some(node) => {
+                        self.tree.insert(to.to_owned(), node);
+                        0
+                    }
+                    None => E_NOT_FOUND,
+                }
+            }
+            OP_SET_FILE_TIME => {
+                let at = i64::try_from(word(head, 0)?).ok()?;
+                match self.tree.get_mut(&c_string(head.get(8..)?)) {
+                    Some(Node::File { mtime_ns, .. }) => {
+                        *mtime_ns = at;
+                        0
+                    }
+                    _ => E_NOT_FOUND,
+                }
+            }
+            OP_REMOVE_ALL => {
+                let path = c_string(head);
+                if !path.starts_with(DOCUMENTS) {
+                    return Some(status(number, E_DENIED));
+                }
+                let below = format!("{path}/");
+                self.tree
+                    .retain(|at, _| *at != path && !at.starts_with(&below));
+                0
+            }
+            _ => return None,
+        };
+        Some(status(number, done))
+    }
+
+    fn handle(
+        &mut self,
+        session: usize,
+        documents: bool,
+        (number, op, head, body): (u64, u64, &[u8], &[u8]),
+    ) -> Answer {
         self.ops.push(op);
+        if documents && let Some(answer) = self.change(number, op, head, body) {
+            return answer;
+        }
         match op {
             OP_READ_DIR => self.read_dir(number, &c_string(head)),
             OP_GET_FILE_INFO => self.info(number, &c_string(head)),
-            OP_FILE_OPEN => self.open(session, number, head),
+            OP_FILE_OPEN => self.open(session, documents, number, head),
             OP_FILE_SEEK => {
                 let (Some(fd), Some(whence), Some(offset)) =
                     (word(head, 0), word(head, 8), word(head, 16))
@@ -361,12 +443,18 @@ impl Afc {
         Answer::Send(afc_packet(number, OP_DATA, &[], &pairs(&entries)))
     }
 
-    fn open(&mut self, session: usize, number: u64, head: &[u8]) -> Answer {
+    fn open(&mut self, session: usize, documents: bool, number: u64, head: &[u8]) -> Answer {
         let (Some(mode), Some(path)) = (word(head, 0), head.get(8..)) else {
             return status(number, E_INVALID);
         };
         let path = c_string(path);
         self.opens.push((path.clone(), mode));
+        // Mode 3 is for writing only, and starts with an empty file.
+        if documents && mode == 3 && path.starts_with("/Documents/") {
+            let data = Arc::default();
+            self.tree
+                .insert(path.clone(), Node::File { data, mtime_ns: 1 });
+        }
         match self.lookup(&path) {
             Err(code) => status(number, code),
             Ok(Some(Node::File { .. })) => {
@@ -432,7 +520,7 @@ impl Afc {
     }
 }
 
-async fn read_afc(stream: &mut UnixStream) -> Option<(u64, u64, Vec<u8>)> {
+async fn read_afc(stream: &mut UnixStream) -> Option<(u64, u64, Vec<u8>, Vec<u8>)> {
     let mut header = [0u8; 40];
     stream.read_exact(&mut header).await.ok()?;
     let (total, head_len) = (word(&header, 8)?, word(&header, 16)?);
@@ -443,17 +531,18 @@ async fn read_afc(stream: &mut UnixStream) -> Option<(u64, u64, Vec<u8>)> {
     stream.read_exact(&mut head).await.ok()?;
     let mut body = vec![0u8; usize::try_from(total - head_len).ok()?];
     stream.read_exact(&mut body).await.ok()?;
-    Some((word(&header, 24)?, word(&header, 32)?, head))
+    Some((word(&header, 24)?, word(&header, 32)?, head, body))
 }
 
-async fn afc(mut stream: UnixStream, shared: Arc<Shared>) {
+async fn afc(mut stream: UnixStream, shared: Arc<Shared>, documents: bool) {
     let session = {
         let mut state = shared.state();
         state.afc.sessions += 1;
         state.afc.sessions
     };
-    while let Some((number, op, head)) = read_afc(&mut stream).await {
-        let answer = shared.state().afc.handle(session, number, op, &head);
+    while let Some((number, op, head, body)) = read_afc(&mut stream).await {
+        let request = (number, op, &head[..], &body[..]);
+        let answer = shared.state().afc.handle(session, documents, request);
         match answer {
             Answer::Send(bytes) => {
                 if stream.write_all(&bytes).await.is_err() {
@@ -815,7 +904,9 @@ async fn serve(mut stream: UnixStream, shared: Arc<Shared>) {
                     Some(device) => {
                         if send(&mut stream, Reply::Result(0), tag).await {
                             match port {
-                                AFC_PORT => afc(stream, shared).await,
+                                AFC_PORT => afc(stream, shared, false).await,
+                                HOUSE_ARREST_PORT => house_arrest(stream, shared).await,
+                                APPS_PORT => list_apps(stream).await,
                                 DIAGNOSTICS_PORT => diagnostics(stream, &shared, &device).await,
                                 _ => lockdown(stream, shared, device).await,
                             }
@@ -836,7 +927,7 @@ async fn serve(mut stream: UnixStream, shared: Arc<Shared>) {
 fn serves(device: &Device, port: u16) -> bool {
     match port {
         LOCKDOWN_PORT => true,
-        AFC_PORT => device.trusted,
+        AFC_PORT | HOUSE_ARREST_PORT | APPS_PORT => device.trusted,
         DIAGNOSTICS_PORT => device.trusted && device.diagnostics.is_some(),
         _ => false,
     }
@@ -1036,6 +1127,8 @@ fn start_service(request: &Dictionary, device: &Device) -> Dictionary {
         .unwrap_or_default();
     let port = match service {
         "com.apple.afc" => AFC_PORT,
+        "com.apple.mobile.house_arrest" => HOUSE_ARREST_PORT,
+        "com.apple.mobile.installation_proxy" => APPS_PORT,
         "com.apple.mobile.diagnostics_relay" if device.diagnostics.is_some() => DIAGNOSTICS_PORT,
         _ => return refusal("StartService", "InvalidService"),
     };
@@ -1045,6 +1138,50 @@ fn start_service(request: &Dictionary, device: &Device) -> Dictionary {
         ("Port", u64::from(port).into()),
         ("EnableServiceSSL", false.into()),
     ])
+}
+
+/// Turns into a file session once an app was chosen that shares its documents.
+async fn house_arrest(mut stream: UnixStream, shared: Arc<Shared>) {
+    let Some(request) = read_lockdown(&mut stream).await else {
+        return;
+    };
+    let text = |key: &str| request.get(key).and_then(Value::as_string);
+    let shares =
+        text("Command") == Some("VendDocuments") && text("Identifier") == Some("org.example.notes");
+    let reply = if shares {
+        dict([("Status", "Complete".into())])
+    } else {
+        dict([("Error", "InstallationLookupFailed".into())])
+    };
+    if write_lockdown(&mut stream, reply).await && shares {
+        shared.state().afc.room = 3 << 20;
+        afc(stream, shared, true).await;
+    }
+}
+
+async fn list_apps(mut stream: UnixStream) {
+    if read_lockdown(&mut stream).await.is_none() {
+        return;
+    }
+    let app = |name: &str, shares: Option<Value>| {
+        let mut facts = dict([("CFBundleDisplayName", name.into())]);
+        if let Some(shares) = shares {
+            facts.insert("UIFileSharingEnabled".into(), shares);
+        }
+        Value::Dictionary(facts)
+    };
+    let found = dict([
+        ("org.example.notes", app("notes", Some(true.into()))),
+        ("org.example.old", app("Ärende", Some("YES".into()))),
+        ("org.example.unnamed", app("", Some(true.into()))),
+        ("org.example.no", app("No", Some(false.into()))),
+        ("org.example.silent", app("Silent", None)),
+    ]);
+    write_lockdown(
+        &mut stream,
+        dict([("LookupResult", Value::Dictionary(found))]),
+    )
+    .await;
 }
 
 async fn diagnostics(mut stream: UnixStream, shared: &Shared, device: &Device) {

@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use orchard_core::explore::FilePlace;
 use orchard_core::media::{Format, format, starts_like_media};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{ErrorCode, Failure, PictureSize, Reply, Request, Snapshot};
@@ -165,6 +166,33 @@ async fn open_saved(
         tauri_plugin_opener::open_path(file, None::<&str>)
     };
     opened.map_err(|error| failed(&format!("The file could not be opened: {error}")))
+}
+
+/// Opens a file in its usual program, or shows it in the file manager.
+#[tauri::command]
+async fn open_file(
+    paths: State<'_, Paths>,
+    place: FilePlace,
+    path: String,
+    reveal: bool,
+) -> Result<(), Failure> {
+    let failed = |message: String| Failure {
+        code: ErrorCode::BadRequest,
+        message,
+    };
+    let opened = if reveal {
+        if place != FilePlace::Computer {
+            return Err(failed("That file is not on this computer.".into()));
+        }
+        tauri_plugin_opener::reveal_item_in_dir(path)
+    } else {
+        // The service refuses what could run something.
+        let Reply::File { path } = call(paths, Request::OpenFile { place, path }).await? else {
+            return Err(failed("The service sent an unexpected reply.".into()));
+        };
+        tauri_plugin_opener::open_path(path, None::<&str>)
+    };
+    opened.map_err(|error| failed(format!("The file could not be opened: {error}")))
 }
 
 /// Pictures for the window, as `picture://localhost/small?udid=…&key=…`.
@@ -337,6 +365,7 @@ fn main() {
             choose_folder,
             choose_files,
             open_saved,
+            open_file,
             wanted_page
         ])
         .setup(move |app| {

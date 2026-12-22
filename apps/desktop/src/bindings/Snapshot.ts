@@ -4,6 +4,7 @@ import type { ClipboardState } from "./ClipboardState";
 import type { ConnectedDevice } from "./ConnectedDevice";
 import type { DesktopState } from "./DesktopState";
 import type { DriveSpace } from "./DriveSpace";
+import type { ExplorerState } from "./ExplorerState";
 import type { ExportState } from "./ExportState";
 import type { Imports } from "./Imports";
 import type { RememberedDevice } from "./RememberedDevice";
@@ -21,4 +22,4 @@ simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Arr
 /**
  * Drives of archives that are connected.
  */
-drives: Array<DriveSpace>, };
+drives: Array<DriveSpace>, explorer: ExplorerState, };

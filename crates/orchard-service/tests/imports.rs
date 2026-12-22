@@ -16,6 +16,7 @@ use orchard_core::protocol::{
 use orchard_core::store::{ArchiveRecord, JobState, JobSummary, Selection, Store, WaitFor};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
+use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
@@ -63,6 +64,13 @@ impl Service {
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
         let exporter = Exporter::new(hub.clone(), store.clone());
+        let explorer = Explorer::new(
+            hub.clone(),
+            bus.clone(),
+            store.clone(),
+            gallery.clone(),
+            Tools::new(dir.join("opened"), dir.join("mounts")),
+        );
         let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.join("received");
         let exchange =
@@ -75,6 +83,7 @@ impl Service {
             pasteboard,
             keeper,
             exporter,
+            explorer,
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.join("autostart"),
@@ -181,6 +190,7 @@ impl Files {
             answers: vec![Trust::Trusted],
             delay_ms: 0,
             media: Some(self.phone()),
+            apps: None,
             chunk_delay_ms,
         }
     }

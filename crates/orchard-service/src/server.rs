@@ -23,6 +23,7 @@ use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 use crate::desktop::start_with_session;
 use crate::diagnose::{System, diagnose};
 use crate::exchange::Exchange;
+use crate::explorer::Explorer;
 use crate::exporter::Exporter;
 use crate::gallery::Gallery;
 use crate::hub::Hub;
@@ -47,6 +48,7 @@ pub struct App {
     pub pasteboard: Arc<Pasteboard>,
     pub keeper: Arc<Keeper>,
     pub exporter: Arc<Exporter>,
+    pub explorer: Arc<Explorer>,
     pub exchange: Arc<Exchange>,
     /// Makes the connection for phones try again.
     pub retry_wireless: Arc<Notify>,
@@ -301,6 +303,7 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         importer,
         gallery,
         pasteboard,
+        explorer,
         ..
     } = app;
     match request {
@@ -390,6 +393,50 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             let (items, more) = app.exporter.items(offset, limit);
             Ok(Reply::ExportItems { items, more })
         }
+        Request::SharingApps { udid } => explorer.apps(&udid),
+        Request::ListFiles { place, folder } => explorer.list(&place, &folder),
+        Request::FindFiles {
+            place,
+            folder,
+            text,
+        } => explorer.find(&place, &folder, &text),
+        Request::FileDetails { place, path } => explorer.details(&place, &path),
+        Request::OpenFile { place, path } => explorer.open_file(&place, &path),
+        Request::MakeFolder { place, path } => {
+            explorer.make_folder(&place, &path).map(|()| Reply::Done)
+        }
+        Request::RenameFile { place, path, name } => {
+            explorer.rename(&place, &path, &name).map(|()| Reply::Done)
+        }
+        Request::RemoveFiles {
+            place,
+            paths,
+            forever,
+        } => explorer
+            .remove(&place, &paths, forever)
+            .map(|()| Reply::Done),
+        Request::CopyFiles {
+            from,
+            paths,
+            to,
+            folder,
+        } => explorer
+            .copy(from, &paths, to, &folder)
+            .map(|()| Reply::Done),
+        Request::StopCopy => {
+            explorer.stop_copy();
+            Ok(Reply::Done)
+        }
+        Request::DismissCopy => {
+            explorer.dismiss_copy();
+            Ok(Reply::Done)
+        }
+        Request::Mount { place } => explorer.mount(&place),
+        Request::Unmount { path } => explorer.unmount(&path).map(|()| Reply::Done),
+        Request::AddBookmark(bookmark) => explorer.add_bookmark(bookmark).map(|()| Reply::Done),
+        Request::RemoveBookmark { place, path } => explorer
+            .remove_bookmark(&place, &path)
+            .map(|()| Reply::Done),
         Request::PairingCode => {
             let (code, until) = app.exchange.pairing_code()?;
             Ok(Reply::PairingCode { code, until })

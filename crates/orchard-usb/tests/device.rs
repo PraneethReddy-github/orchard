@@ -713,3 +713,77 @@ async fn a_seek_that_does_nothing_is_not_trusted() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// Documents of apps
+// ---------------------------------------------------------------------------
+
+const NOTES: &str = "org.example.notes";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_apps_that_share_their_documents_are_listed() {
+    let (_dir, _fake, bus) = phones(&["AAAA"]);
+    let apps = within(10, bus.apps("AAAA")).await.unwrap();
+    let names: Vec<_> = apps.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["notes", "org.example.unnamed", "Ärende"]);
+    let refused = within(10, bus.open_app("AAAA", "org.example.no")).await;
+    let refused = refused.err().expect("an app that shares nothing");
+    assert!(matches!(refused, SourceError::Failed(_)), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn documents_are_written_and_nothing_is_replaced() {
+    let (_dir, fake, bus) = phones(&["AAAA"]);
+    fake.file("Documents/taken.txt", b"old".to_vec(), MTIME);
+    fake.file("DCIM/IMG_1.JPG", b"photo".to_vec(), MTIME);
+    let mut app = within(10, bus.open_app("AAAA", NOTES)).await.unwrap();
+    let mut media = open(&bus, "AAAA").await;
+    let big = pattern(2 * MIB + 5, 9);
+    let work = move || {
+        assert_eq!(app.list("").unwrap(), ["taken.txt"]);
+        assert!(matches!(app.create("taken.txt"), Err(SourceError::Exists)));
+        app.make_folder("new").unwrap();
+        assert!(matches!(app.make_folder("new"), Err(SourceError::Exists)));
+        app.create("new/part").unwrap();
+        app.append(&big).unwrap();
+        app.finish(MTIME).unwrap();
+        let taken = app.rename("new/part", "taken.txt");
+        assert!(matches!(taken, Err(SourceError::Exists)));
+        app.rename("new/part", "new/big.bin").unwrap();
+        let meta = app.stat("new/big.bin").unwrap();
+        assert_eq!((meta.size, meta.modified_ns), (big.len() as u64, MTIME));
+
+        // The device is full in the middle of a file, and the session goes on.
+        app.create("huge").unwrap();
+        app.append(&big).unwrap();
+        assert!(matches!(app.append(&big), Err(SourceError::Full)));
+        app.finish(0).unwrap();
+        app.remove("huge").unwrap();
+
+        // Neither the folder of the app itself nor a way out of it.
+        for path in ["", "..", "../DCIM", "new/../../DCIM"] {
+            assert!(app.remove(path).is_err(), "{path}");
+            assert!(app.make_folder(path).is_err(), "{path}");
+            assert!(app.create(path).is_err(), "{path}");
+            assert!(app.rename("taken.txt", path).is_err(), "{path}");
+        }
+        // From another session of the device straight into this one.
+        app.create("photo").unwrap();
+        let mut written = Ok(());
+        let read = media.read("DCIM/IMG_1.JPG", 0, &mut |bytes| {
+            written = app.append(bytes);
+            ControlFlow::Continue(())
+        });
+        read.unwrap();
+        written.unwrap();
+        app.finish(0).unwrap();
+        assert_eq!(app.stat("photo").unwrap().size, 5);
+        app.remove("photo").unwrap();
+        app.remove("new").unwrap();
+        assert_eq!(app.list("").unwrap(), ["taken.txt"]);
+    };
+    within(20, tokio::task::spawn_blocking(work)).await.unwrap();
+    let state = fake.shared.state();
+    assert_eq!(state.afc.open_files(), 0, "a handle was left open");
+    assert!(state.afc.tree.contains_key("/DCIM/IMG_1.JPG"));
+}

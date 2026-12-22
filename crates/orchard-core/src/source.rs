@@ -1,4 +1,4 @@
-//! Read-only access to the files on a device. Nothing here can change the device.
+//! Access to the files on a device. Only `Folder` can change anything.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -23,6 +23,10 @@ pub enum SourceError {
     NotFound,
     #[error("the device does not allow reading this file")]
     Denied,
+    #[error("there is something with that name already")]
+    Exists,
+    #[error("there is no space left")]
+    Full,
     #[error("the device could not read this file: {0}")]
     Failed(String),
 }
@@ -48,6 +52,20 @@ pub trait Source: Send {
     ) -> Result<(), SourceError>;
 }
 
+/// A place that Orchard may change: this computer, or the documents of an app. The photos of
+/// a device never implement this.
+pub trait Folder: Source {
+    fn make_folder(&mut self, path: &str) -> Result<(), SourceError>;
+    /// Starts a new file, which `append` and `finish` then belong to.
+    fn create(&mut self, path: &str) -> Result<(), SourceError>;
+    fn append(&mut self, bytes: &[u8]) -> Result<(), SourceError>;
+    fn finish(&mut self, modified_ns: i64) -> Result<(), SourceError>;
+    /// Moves inside the same place. Never replaces anything.
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), SourceError>;
+    /// Removes for good. On a device also a folder with everything in it.
+    fn remove(&mut self, path: &str) -> Result<(), SourceError>;
+}
+
 /// A folder that already holds device media, such as an existing mount.
 pub struct FolderSource {
     root: PathBuf,
@@ -62,7 +80,7 @@ impl FolderSource {
         &self.root
     }
 
-    fn resolve(&self, path: &str) -> Result<PathBuf, SourceError> {
+    pub(crate) fn resolve(&self, path: &str) -> Result<PathBuf, SourceError> {
         is_safe(path)
             .then(|| self.root.join(path))
             .ok_or(SourceError::Denied)
@@ -122,7 +140,7 @@ pub fn is_safe(path: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-fn refused(error: io::Error) -> SourceError {
+pub(crate) fn refused(error: io::Error) -> SourceError {
     // A FUSE mount whose device left answers with these codes.
     const ENXIO: i32 = 6;
     const EIO: i32 = 5;
@@ -132,6 +150,8 @@ fn refused(error: io::Error) -> SourceError {
         (_, Some(ENXIO | EIO | ENODEV | ENOTCONN)) => SourceError::Gone,
         (io::ErrorKind::NotFound, _) => SourceError::NotFound,
         (io::ErrorKind::PermissionDenied, _) => SourceError::Denied,
+        (io::ErrorKind::AlreadyExists, _) => SourceError::Exists,
+        (io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded, _) => SourceError::Full,
         _ => SourceError::Failed(error.to_string()),
     }
 }

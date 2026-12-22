@@ -9,6 +9,7 @@ use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
 use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
+use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
@@ -72,6 +73,13 @@ impl Fixture {
             Pasteboard::new(hub.clone(), store.clone(), file, Box::new(no_display)).unwrap();
         let keeper = Keeper::new(hub.clone(), store.clone()).unwrap();
         let exporter = Exporter::new(hub.clone(), store.clone());
+        let explorer = Explorer::new(
+            hub.clone(),
+            bus.clone(),
+            store.clone(),
+            gallery.clone(),
+            Tools::new(dir.path().join("opened"), dir.path().join("mounts")),
+        );
         let drives = Drives::new(hub.clone(), store.clone());
         let received = dir.path().join("received");
         let exchange =
@@ -84,6 +92,7 @@ impl Fixture {
             pasteboard,
             keeper,
             exporter,
+            explorer,
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.path().join("autostart"),
@@ -150,6 +159,7 @@ fn device(udid: &str, name: &str, trust: Trust) -> Device {
         delay_ms: 0,
         media: None,
         chunk_delay_ms: 0,
+        apps: None,
     }
 }
 

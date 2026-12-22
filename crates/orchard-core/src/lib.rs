@@ -7,6 +7,7 @@ pub mod convert;
 pub mod copy;
 pub mod device;
 mod exif;
+pub mod explore;
 pub mod media;
 pub mod organize;
 pub mod output;

@@ -9,6 +9,7 @@ use orchard_core::paths::Paths;
 use orchard_core::store::Store;
 use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::exchange::Exchange;
+use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
@@ -65,7 +66,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let store = Arc::new(Mutex::new(Store::open(&paths.database())?));
     let (bus, simulated) = select_bus(options)?;
     let hub = Hub::new(bus.clone(), store.clone(), Timing::default(), simulated)?;
-    let importer = Importer::new(hub.clone(), bus, store.clone(), paths.scratch())?;
+    let importer = Importer::new(hub.clone(), bus.clone(), store.clone(), paths.scratch())?;
     let gallery = Gallery::new(
         store.clone(),
         importer.clone(),
@@ -79,6 +80,13 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     let pasteboard = Pasteboard::new(hub.clone(), store.clone(), paths.clips(), Box::new(open))?;
     let keeper = Keeper::new(hub.clone(), store.clone())?;
     let exporter = Exporter::new(hub.clone(), store.clone());
+    let explorer = Explorer::new(
+        hub.clone(),
+        bus,
+        store.clone(),
+        gallery.clone(),
+        Tools::new(paths.opened(), paths.mounts()),
+    );
     let drives = Drives::new(hub.clone(), store.clone());
     let exchange = Exchange::new(
         hub.clone(),
@@ -101,6 +109,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         pasteboard: pasteboard.clone(),
         keeper: keeper.clone(),
         exporter: exporter.clone(),
+        explorer: explorer.clone(),
         exchange,
         retry_wireless: wireless.retry(),
         autostart: paths.autostart.clone(),
@@ -120,6 +129,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = pasteboard.clone().run() => {}
         () = wireless.run() => {}
         () = drives.run() => {}
+        () = explorer.clone().run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
@@ -128,6 +138,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     importer.stop();
     keeper.stop_all();
     exporter.stop_and_wait();
+    explorer.stop();
     std::fs::remove_file(paths.socket())?;
     Ok(())
 }

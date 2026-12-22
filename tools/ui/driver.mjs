@@ -110,7 +110,12 @@ export class App {
   async startService(devices) {
     const script = join(this.home, "devices.json");
     const placed = devices.map((d) =>
-      d.media ? { ...d, media: join(this.home, d.media) } : d,
+      Object.fromEntries(
+        Object.entries(d).map(([key, value]) => [
+          key,
+          ["media", "apps"].includes(key) ? join(this.home, value) : value,
+        ]),
+      ),
     );
     await writeFile(script, JSON.stringify(placed));
     this.service = this.#spawn(
@@ -226,9 +231,33 @@ export class App {
 
   openDevice(index = 0) {
     return this.run(
-      `document.querySelectorAll('.tab')[4 + arguments[0]].click()`,
+      `document.querySelectorAll('.tab')[5 + arguments[0]].click()`,
       index,
     );
+  }
+
+  /** Drags with the mouse from the middle of one element to another. */
+  async drag(from, to) {
+    const middle = (selector) =>
+      this.run(
+        `(() => {
+          const box = document.querySelector(arguments[0]).getBoundingClientRect();
+          return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+        })()`,
+        selector,
+      );
+    const [start, end] = [await middle(from), await middle(to)];
+    const move = (at) => ({ type: "pointerMove", duration: 50, ...at });
+    const actions = [
+      move(start),
+      { type: "pointerDown", button: 0 },
+      move({ x: start.x + 20, y: start.y }),
+      move(end),
+      { type: "pointerUp", button: 0 },
+    ];
+    await this.#request("POST", "/actions", {
+      actions: [{ type: "pointer", id: "mouse", actions }],
+    });
   }
 
   /** Clicks the picture at a place in the current order. */

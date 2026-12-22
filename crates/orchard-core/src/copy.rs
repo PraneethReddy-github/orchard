@@ -362,7 +362,7 @@ fn partial_names(job: &Job) -> (String, String) {
     (partial, checkpoint)
 }
 
-pub(crate) fn numbered(target: &str, number: u32) -> String {
+pub fn numbered(target: &str, number: u32) -> String {
     let name_at = target.rfind('/').map_or(0, |at| at + 1);
     match target[name_at..].rfind('.') {
         Some(dot) if dot > 0 => {

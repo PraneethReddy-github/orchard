@@ -1,5 +1,6 @@
 //! Reaches real devices through the system's usbmuxd.
 
+mod apps;
 mod media;
 
 use std::collections::HashMap;
@@ -15,14 +16,16 @@ use idevice::usbmuxd::errors::UsbmuxdError;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice, UsbmuxdListenEvent};
 use idevice::{IdeviceError, IdeviceService};
 use orchard_core::device::{
-    Battery, BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, Trust, mask,
+    Battery, BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, SharingApp, Trust,
+    mask,
 };
 use orchard_core::product;
-use orchard_core::source::{Source, SourceError};
+use orchard_core::source::{Folder, Source, SourceError};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
+pub use apps::AppDocuments;
 pub use media::DeviceMedia;
 
 const RECONNECT: Duration = Duration::from_secs(2);
@@ -215,6 +218,14 @@ impl DeviceBus for UsbBus {
 
     async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError> {
         Ok(Box::new(UsbBus::open_media(self, udid).await?))
+    }
+
+    async fn apps(&self, udid: &str) -> Result<Vec<SharingApp>, SourceError> {
+        self.sharing_apps(udid).await
+    }
+
+    async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError> {
+        Ok(Box::new(self.open_documents(udid, app).await?))
     }
 }
 

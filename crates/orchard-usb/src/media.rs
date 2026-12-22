@@ -1,4 +1,4 @@
-//! Reads the media area of a trusted device over AFC. Only reading operations are used.
+//! Reads files of a trusted device over AFC. Only reading operations are used here.
 
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -14,14 +14,16 @@ use crate::UsbBus;
 
 /// Longest wait for one answer. A pulled cable can otherwise block for minutes.
 const ANSWER: Duration = Duration::from_secs(30);
-const CHUNK: u64 = 1024 * 1024;
+pub(crate) const CHUNK: u64 = 1024 * 1024;
 
 /// One AFC session. Requests never overlap, because the device serves them in turn.
 ///
 /// Its methods block, so it belongs on a blocking thread, never on a runtime worker.
 pub struct DeviceMedia {
-    client: AfcClient,
-    runtime: Handle,
+    pub(crate) client: AfcClient,
+    pub(crate) runtime: Handle,
+    /// Folder of the session that paths start in.
+    pub(crate) root: &'static str,
 }
 
 impl UsbBus {
@@ -34,15 +36,17 @@ impl UsbBus {
         Ok(DeviceMedia {
             client: answer(connect).await?,
             runtime: Handle::current(),
+            root: "",
         })
     }
 }
 
 impl Source for DeviceMedia {
     fn list(&mut self, folder: &str) -> Result<Vec<String>, SourceError> {
+        let folder = self.absolute(folder);
         let names = self
             .runtime
-            .block_on(answer(self.client.list_dir(absolute(folder))))?;
+            .block_on(answer(self.client.list_dir(folder)))?;
         Ok(names
             .into_iter()
             .filter(|name| !matches!(name.as_str(), "" | "." | ".."))
@@ -50,9 +54,10 @@ impl Source for DeviceMedia {
     }
 
     fn stat(&mut self, path: &str) -> Result<Meta, SourceError> {
+        let path = self.absolute(path);
         let info = self
             .runtime
-            .block_on(answer(self.client.get_file_info(absolute(path))))?;
+            .block_on(answer(self.client.get_file_info(path)))?;
         match info.st_ifmt.as_str() {
             "S_IFREG" | "S_IFDIR" => Ok(Meta {
                 size: info.size as u64,
@@ -71,55 +76,71 @@ impl Source for DeviceMedia {
     ) -> Result<(), SourceError> {
         // The library's own file type reports the path on standard output, or panics in
         // debug builds, when a cable is pulled before it is closed. Plain requests do not.
-        let client = &mut self.client;
-        self.runtime.block_on(async {
-            let mut open = (AfcFopenMode::RdOnly as u64).to_le_bytes().to_vec();
-            open.extend(absolute(path).as_bytes());
-            let opened = answer(client.send_op(AfcOpcode::FileOpen, open, Vec::new())).await?;
-            let file = opened
-                .header_payload
-                .first_chunk::<8>()
-                .copied()
-                .ok_or_else(|| SourceError::Failed("no file handle was returned".into()))?;
-
-            let result = async {
-                if offset > 0 {
-                    let from_start = 0u64.to_le_bytes();
-                    let seek = [file, from_start, offset.to_le_bytes()].concat();
-                    answer(client.send_op(AfcOpcode::FileSeek, seek, Vec::new())).await?;
-                    // A seek that did nothing would mix two parts of the file unnoticed.
-                    let tell =
-                        answer(client.send_op(AfcOpcode::FileTell, file.to_vec(), Vec::new()));
-                    if tell.await?.header_payload.first_chunk() != Some(&offset.to_le_bytes()) {
-                        return Err(SourceError::Failed("the file position was not set".into()));
-                    }
-                }
-                loop {
-                    let read = [file, CHUNK.to_le_bytes()].concat();
-                    let data = answer(client.send_op(AfcOpcode::Read, read, Vec::new()))
-                        .await?
-                        .payload;
-                    if data.is_empty() || sink(&data).is_break() {
-                        return Ok(());
-                    }
+        let path = self.absolute(path);
+        let Self {
+            client, runtime, ..
+        } = self;
+        // One wait for each request, because the sink may wait for another session itself.
+        let file = runtime.block_on(open(client, AfcFopenMode::RdOnly, &path))?;
+        let mut stream = || {
+            if offset > 0 {
+                let from_start = 0u64.to_le_bytes();
+                let seek = [file, from_start, offset.to_le_bytes()].concat();
+                let seek = client.send_op(AfcOpcode::FileSeek, seek, Vec::new());
+                runtime.block_on(answer(seek))?;
+                // A seek that did nothing would mix two parts of the file unnoticed.
+                let tell = client.send_op(AfcOpcode::FileTell, file.to_vec(), Vec::new());
+                let at = runtime.block_on(answer(tell))?.header_payload;
+                if at.first_chunk() != Some(&offset.to_le_bytes()) {
+                    return Err(SourceError::Failed("the file position was not set".into()));
                 }
             }
-            .await;
-            // The read decides the outcome. A dead session cannot close anything.
-            if !matches!(&result, Err(error) if SourceError::ends_session(error)) {
-                let close = file.to_vec();
-                let _ = answer(client.send_op(AfcOpcode::FileClose, close, Vec::new())).await;
+            loop {
+                let read = [file, CHUNK.to_le_bytes()].concat();
+                let read = client.send_op(AfcOpcode::Read, read, Vec::new());
+                let data = runtime.block_on(answer(read))?.payload;
+                if data.is_empty() || sink(&data).is_break() {
+                    return Ok(());
+                }
             }
-            result
-        })
+        };
+        let result = stream();
+        // The read decides the outcome. A dead session cannot close anything.
+        if !matches!(&result, Err(error) if SourceError::ends_session(error)) {
+            let close = client.send_op(AfcOpcode::FileClose, file.to_vec(), Vec::new());
+            let _ = runtime.block_on(answer(close));
+        }
+        result
     }
 }
 
-fn absolute(path: &str) -> String {
-    format!("/{path}")
+impl DeviceMedia {
+    pub(crate) fn absolute(&self, path: &str) -> String {
+        if path.is_empty() && !self.root.is_empty() {
+            return self.root.into();
+        }
+        format!("{}/{path}", self.root)
+    }
 }
 
-async fn answer<T>(work: impl Future<Output = Result<T, IdeviceError>>) -> Result<T, SourceError> {
+pub(crate) async fn open(
+    client: &mut AfcClient,
+    mode: AfcFopenMode,
+    path: &str,
+) -> Result<[u8; 8], SourceError> {
+    let mut open = (mode as u64).to_le_bytes().to_vec();
+    open.extend(path.as_bytes());
+    let opened = answer(client.send_op(AfcOpcode::FileOpen, open, Vec::new())).await?;
+    opened
+        .header_payload
+        .first_chunk()
+        .copied()
+        .ok_or_else(|| SourceError::Failed("no file handle was returned".into()))
+}
+
+pub(crate) async fn answer<T>(
+    work: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, SourceError> {
     // A late answer would be mistaken for the next one, so a timeout ends the session.
     match timeout(ANSWER, work).await {
         Ok(result) => result.map_err(refused),
@@ -131,6 +152,8 @@ fn refused(error: IdeviceError) -> SourceError {
     match error {
         IdeviceError::Afc(AfcError::ObjectNotFound) => SourceError::NotFound,
         IdeviceError::Afc(AfcError::PermDenied) => SourceError::Denied,
+        IdeviceError::Afc(AfcError::ObjectExists) => SourceError::Exists,
+        IdeviceError::Afc(AfcError::NoSpaceLeft) => SourceError::Full,
         IdeviceError::Afc(
             AfcError::MuxError | AfcError::ServiceNotConnected | AfcError::OpTimeout,
         )

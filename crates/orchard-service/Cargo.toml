@@ -66,6 +66,10 @@ name = "devices"
 required-features = ["simulation"]
 
 [[test]]
+name = "files"
+required-features = ["simulation"]
+
+[[test]]
 name = "imports"
 required-features = ["simulation"]
 

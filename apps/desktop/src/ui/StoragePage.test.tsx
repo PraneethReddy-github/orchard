@@ -45,6 +45,7 @@ function snapshot(copies: FolderState | null, own: FolderState = idle): Snapshot
     },
     desktop: { no_tray: false, no_shortcuts: false, no_notifications: false },
     drives: [],
+    explorer: { home: '/home/me', changes: 0, copy: null, mounts: [], bookmarks: [] },
     export: { folder: '', task: null, plan: null, result: null, problem: null },
     upkeep: {
       replicas: copies ? [copy] : [],

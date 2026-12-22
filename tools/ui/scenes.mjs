@@ -79,8 +79,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    // Photos, Clipboard, Storage, Send & receive, the device, Settings, then the only action.
-    for (let i = 0; i < 7; i++) await app.press(TAB);
+    // Photos, Clipboard, Storage, Files, Send & receive, the device, Settings, then the only action.
+    for (let i = 0; i < 8; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -263,7 +263,11 @@ const scenes = {
   },
 
   async export({ start }) {
-    const files = { "photos/.keep": "", "out/.keep": "", ...pictures("phone", 12) };
+    const files = {
+      "photos/.keep": "",
+      "out/.keep": "",
+      ...pictures("phone", 12),
+    };
     const app = await start({
       devices: [{ ...phone, media: "phone" }],
       size: small,
@@ -295,13 +299,19 @@ const scenes = {
     await app.click("Copy 1 file");
     await app.sees("Export finished");
     const names = await readdir(out, { recursive: true });
-    assert.equal(names.filter((n) => n.endsWith(".JPG")).length, 1, names.join());
+    assert.equal(
+      names.filter((n) => n.endsWith(".JPG")).length,
+      1,
+      names.join(),
+    );
 
     await app.click("Settings");
     await app.click("Dark");
     await app.click("Photos");
     await app.click("Export…");
-    await app.run(`[...document.querySelectorAll('.export [type=radio]')][2].click()`);
+    await app.run(
+      `[...document.querySelectorAll('.export [type=radio]')][2].click()`,
+    );
     await app.shoot("export-video-1366-dark");
     await app.click("Export");
     await app.sees("1 not possible");
@@ -472,6 +482,125 @@ const scenes = {
     await app.shoot("storage-usage-1366-dark");
     await app.click("Video");
     await app.sees("1 item");
+  },
+
+  async files({ start }) {
+    const app = await start({
+      devices: [{ ...phone, media: "phone", apps: "apps" }],
+      size: small,
+      files: {
+        ...camera(),
+        "apps/Notes/Shopping.txt": "Milk\nBread\nApples\n",
+        "apps/Notes/Old/list.txt": "old",
+        "Documents/Trip/plan.txt": "Lisbon on Friday\n",
+        "Documents/Budget.pdf": "%PDF-1.7 nothing",
+      },
+    });
+    const pane = (side) => `[data-side="${side}"]`;
+    const row = (side, name) =>
+      until(`"${name}" on side ${side}`, () =>
+        app.run(
+          `(() => {
+            const row = [...document.querySelectorAll('[data-side="${side}"] [role=option]')]
+              .find((e) => e.querySelector('.name').firstChild.textContent === arguments[0]);
+            document.querySelector('[data-found="${side}"]')?.removeAttribute('data-found');
+            if (row) row.dataset.found = '${side}';
+            return Boolean(row);
+          })()`,
+          name,
+        ),
+      );
+    const enter = async (side, name) => {
+      await row(side, name);
+      await app.run(
+        `document.querySelector('[data-found="${side}"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+      );
+    };
+    const pick = async (side, name) => {
+      await row(side, name);
+      await app.run(`document.querySelector('[data-found="${side}"]').click()`);
+    };
+    const press = (side, name) =>
+      app.run(
+        `[...document.querySelectorAll('${pane(side)} button')]
+          .find((b) => b.innerText === arguments[0] && !b.disabled).click()`,
+        name,
+      );
+    await app.click("Files");
+    await enter(0, "Documents");
+    await enter(1, "DCIM");
+    await enter(1, "100APPLE");
+    await row(1, "IMG_0001.HEIC");
+    await app.sees("Read-only.");
+    await app.shoot("files-1366-light");
+
+    // From the phone to this computer with the mouse.
+    await row(1, "IMG_0002.JPG");
+    await app.drag('[data-found="1"]', `${pane(0)} [role=listbox]`);
+    await app.sees("Files copied");
+    await row(0, "IMG_0002.JPG");
+    const copied = await readFile(join(app.home, "Documents/IMG_0002.JPG"));
+    assert.equal(copied.length, 2e5);
+    await app.click("Close");
+
+    // A photo on the phone shows where it is saved and how to remove it there.
+    await app.sees("3 entries.");
+    await enter(1, "IMG_0002.JPG");
+    await app.sees("To remove it from the device");
+    await app.sees("Import it first.");
+    await app.shoot("files-photo-1366-light");
+    await app.press(ESCAPE);
+
+    // Into an app and changes there.
+    await app.choose("Place on the right", "Notes on Mara’s iPhone");
+    await pick(0, "Trip");
+    await press(0, "Copy to the right");
+    await row(1, "Trip");
+    await app.click("Close");
+    await pick(1, "Shopping.txt");
+    await press(1, "Details");
+    await app.sees("Apples");
+    await app.shoot("files-text-1366-light");
+    await app.press(ESCAPE);
+    await press(1, "New folder…");
+    await app.press(..."N");
+    await app.press(ENTER);
+    await row(1, "N");
+    await pick(1, "Old");
+    await press(1, "Delete…");
+    await app.sees("Delete Old for good?");
+    await app.shoot("files-delete-1366-light");
+    await app.click("Delete for good");
+    await until("the folder to go", async () => {
+      const left = await readdir(join(app.home, "apps/Notes"));
+      return !left.includes("Old");
+    });
+
+    // Searching goes below the folder.
+    await app.click("Settings");
+    await app.click("Dark");
+    await app.click("Files");
+    await app.click("Search in this folder");
+    await app.press(..."p");
+    await app.press(..."l");
+    await app.press(ENTER);
+    await row(0, "plan.txt");
+    await app.shoot("files-search-1366-dark");
+
+    const { code, out } = await app.cli("files", "list", "Notes:/Trip");
+    assert.equal(code, 0, out);
+    assert.match(out, /17 B {2}plan\.txt/);
+    const target = join(app.home, "Documents/Trip");
+    const both = await app.cli("files", "copy", "phone:/DCIM", target);
+    assert.equal(both.code, 0, both.out);
+    assert.match(both.out, /^3 of 3 files copied/);
+    const refused = await app.cli(
+      "files",
+      "remove",
+      "phone:/DCIM",
+      "--forever",
+    );
+    assert.equal(refused.code, 1);
   },
 
   async phones({ start }) {

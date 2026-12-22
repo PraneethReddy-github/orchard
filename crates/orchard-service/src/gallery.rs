@@ -137,6 +137,30 @@ impl Gallery {
         Ok(pieces)
     }
 
+    /// The photo or video that a file on a device belongs to.
+    pub fn asset_at(&self, udid: &str, path: &str) -> Result<Option<Asset>, Failure> {
+        let key = lock(&self.store).asset_at(udid, path).map_err(storage)?;
+        let Some(key) = key else { return Ok(None) };
+        let filter = Filter {
+            device: Some(udid.into()),
+            text: key.clone(),
+            ..Filter::default()
+        };
+        self.with_view(&filter, |catalog, view| {
+            let mut found = catalog.page(view, 0, usize::MAX).into_iter();
+            found.find(|asset| asset.key == key)
+        })
+    }
+
+    /// A JPEG of any picture, or nothing if it cannot be shown.
+    pub fn preview(&self, name: &str, bytes: Vec<u8>, side: u32) -> Option<Vec<u8>> {
+        let _turn = tokio::runtime::Handle::current()
+            .block_on(self.renderers.acquire())
+            .ok()?;
+        let name = name.into();
+        self.render_private(&Found { bytes, name }, side).ok()
+    }
+
     /// Removes the pictures made from a forgotten device.
     pub fn forget(&self, udid: &str) {
         let folder = self.pictures.join(folder_name(udid));

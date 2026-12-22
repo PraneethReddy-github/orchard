@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::source::{Source, SourceError};
+use crate::source::{Folder, Source, SourceError};
 
 /// A reading that may legitimately be absent. Never collapse this to zero.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +114,17 @@ pub trait DeviceBus: Send + Sync {
     async fn forget(&self, udid: &str) -> Result<(), DeviceError>;
     /// Opens the device's media for reading. The source blocks, so use it on a blocking thread.
     async fn open_media(&self, udid: &str) -> Result<Box<dyn Source>, SourceError>;
+    /// Apps that share their documents, by name.
+    async fn apps(&self, udid: &str) -> Result<Vec<SharingApp>, SourceError>;
+    /// Opens the documents of one of them. Blocks like `open_media`.
+    async fn open_app(&self, udid: &str, app: &str) -> Result<Box<dyn Folder>, SourceError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SharingApp {
+    pub id: String,
+    pub name: String,
 }
 
 /// Hides all but the last four characters of an identifier.

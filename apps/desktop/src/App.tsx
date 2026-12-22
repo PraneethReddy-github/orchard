@@ -3,6 +3,7 @@ import {
   ClipboardTextIcon,
   DeviceMobileIcon,
   DeviceTabletIcon,
+  FoldersIcon,
   GearSixIcon,
   HardDrivesIcon,
   ImagesIcon,
@@ -19,16 +20,19 @@ import { EmptyPage } from './ui/EmptyPage'
 import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
 import { StoragePage } from './ui/StoragePage'
+import { CopyStrip } from './ui/CopyStrip'
 import { ExportStrip } from './ui/Export'
+import { FilesPage, type Spots } from './ui/FilesPage'
 import { TransferStrip } from './ui/TransferStrip'
 import { PairingQuestion, WirelessPage } from './ui/WirelessPage'
 import { TrustBadge } from './ui/TrustBadge'
 
-type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'phones' | 'settings'
+type Page = 'device' | 'photos' | 'clipboard' | 'storage' | 'files' | 'phones' | 'settings'
 
 export function App() {
   const service = useService()
   const [page, setPage] = useState<Page>('device')
+  const [spots, setSpots] = useState<Spots>()
   const [photos, setPhotos] = useState(firstPhotos)
   const [chosen, setChosen] = useState<string>()
   useWantedPage((wanted) => {
@@ -104,6 +108,16 @@ export function App() {
           </button>
           <button
             className="tab"
+            aria-current={page === 'files'}
+            onClick={() => {
+              setPage('files')
+            }}
+          >
+            <FoldersIcon aria-hidden size={22} />
+            {t('nav.files')}
+          </button>
+          <button
+            className="tab"
             aria-current={page === 'phones'}
             onClick={() => {
               setPage('phones')
@@ -169,6 +183,8 @@ export function App() {
           <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
         ) : page === 'storage' ? (
           <StoragePage snapshot={snapshot} onBrowse={browse} />
+        ) : page === 'files' ? (
+          <FilesPage snapshot={snapshot} spots={spots} onMove={setSpots} />
         ) : page === 'phones' ? (
           <WirelessPage
             wireless={snapshot.wireless}
@@ -192,6 +208,7 @@ export function App() {
       </main>
       <TransferStrip snapshot={snapshot} />
       <ExportStrip state={snapshot.export} />
+      <CopyStrip snapshot={snapshot} />
       {snapshot.wireless.request && (
         <PairingQuestion
           key={snapshot.wireless.request.request}

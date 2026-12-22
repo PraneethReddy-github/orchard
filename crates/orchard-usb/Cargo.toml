@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 futures = "0.3"
-idevice = { version = "=0.1.68", default-features = false, features = ["ring", "usbmuxd", "pair", "afc", "diagnostics_relay"] }
+idevice = { version = "=0.1.68", default-features = false, features = ["ring", "usbmuxd", "pair", "afc", "diagnostics_relay", "house_arrest", "installation_proxy"] }
 orchard-core.workspace = true
 plist = "1"
 tokio.workspace = true

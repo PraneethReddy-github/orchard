@@ -6,18 +6,26 @@ import type { Clip } from "./Clip";
 import type { Displaced } from "./Displaced";
 import type { ExportItem } from "./ExportItem";
 import type { Failed } from "./Failed";
+import type { FileDetails } from "./FileDetails";
 import type { Health } from "./Health";
+import type { Listing } from "./Listing";
+import type { Match } from "./Match";
 import type { Outline } from "./Outline";
 import type { Piece } from "./Piece";
 import type { ReplicaRecord } from "./ReplicaRecord";
 import type { Settings } from "./Settings";
+import type { SharingApp } from "./SharingApp";
 import type { Snapshot } from "./Snapshot";
 import type { Started } from "./Started";
 import type { Trust } from "./Trust";
 import type { UpkeepItem } from "./UpkeepItem";
 import type { UsageReport } from "./UsageReport";
 
-export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "clips", "data": Array<Clip> } | { "kind": "clip_text", "data": string } | { "kind": "clip_picture", "data": string } | { "kind": "replica", "data": ReplicaRecord } | { "kind": "upkeep_items", "data": { items: Array<UpkeepItem>, more: boolean, } } | { "kind": "displaced", "data": { files: Array<Displaced>, more: boolean, } } | { "kind": "usage", "data": UsageReport } | { "kind": "export_items", "data": { items: Array<ExportItem>, more: boolean, } } | { "kind": "pairing_code", "data": { code: string, 
+export type Reply = { "kind": "hello", "data": { protocol: number, version: string, } } | { "kind": "health", "data": Health } | { "kind": "snapshot", "data": Snapshot } | { "kind": "settings", "data": Settings } | { "kind": "trust", "data": Trust } | { "kind": "archive", "data": ArchiveRecord } | { "kind": "import", "data": Started } | { "kind": "failures", "data": Array<Failed> } | { "kind": "diagnosis", "data": Array<Check> } | { "kind": "outline", "data": Outline } | { "kind": "assets", "data": { revision: number, assets: Array<Asset>, } } | { "kind": "pieces", "data": Array<Piece> } | { "kind": "picture", "data": { path: string, } } | { "kind": "clips", "data": Array<Clip> } | { "kind": "clip_text", "data": string } | { "kind": "clip_picture", "data": string } | { "kind": "replica", "data": ReplicaRecord } | { "kind": "upkeep_items", "data": { items: Array<UpkeepItem>, more: boolean, } } | { "kind": "displaced", "data": { files: Array<Displaced>, more: boolean, } } | { "kind": "usage", "data": UsageReport } | { "kind": "export_items", "data": { items: Array<ExportItem>, more: boolean, } } | { "kind": "sharing_apps", "data": Array<SharingApp> } | { "kind": "files", "data": Listing } | { "kind": "matches", "data": { matches: Array<Match>, 
+/**
+ * The search ended before it saw everything.
+ */
+more: boolean, } } | { "kind": "file_details", "data": FileDetails } | { "kind": "file", "data": { path: string, } } | { "kind": "pairing_code", "data": { code: string, 
 /**
  * Unix milliseconds.
  */

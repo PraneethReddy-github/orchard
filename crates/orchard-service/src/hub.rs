@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orchard_core::device::{
     BusEvent, DeviceBus, DeviceError, Facts, Link, Reading, Report, Trust, mask,
 };
+use orchard_core::explore::ExplorerState;
 use orchard_core::product;
 use orchard_core::protocol::{
     Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode, ExportState,
@@ -76,6 +77,7 @@ struct State {
     wireless: Wireless,
     export: ExportState,
     drives: Vec<DriveSpace>,
+    explorer: ExplorerState,
     remembered: Vec<RememberedDevice>,
     next_generation: u64,
 }
@@ -116,6 +118,7 @@ impl Hub {
             wireless: Wireless::default(),
             export: ExportState::default(),
             drives: Vec::new(),
+            explorer: ExplorerState::default(),
         };
         Ok(Arc::new(Self {
             bus,
@@ -133,6 +136,7 @@ impl Hub {
                 wireless: Wireless::default(),
                 export: ExportState::default(),
                 drives: Vec::new(),
+                explorer: ExplorerState::default(),
                 remembered,
                 next_generation: 0,
             }),
@@ -173,6 +177,12 @@ impl Hub {
     pub fn set_export(&self, export: ExportState) {
         let mut state = self.lock();
         state.export = export;
+        self.publish(&state);
+    }
+
+    pub fn set_explorer(&self, explorer: ExplorerState) {
+        let mut state = self.lock();
+        state.explorer = explorer;
         self.publish(&state);
     }
 
@@ -543,6 +553,7 @@ impl Hub {
                 desktop: state.desktop,
                 upkeep: state.upkeep.clone(),
                 wireless: state.wireless.clone(),
+                explorer: state.explorer.clone(),
                 export: state.export.clone(),
                 drives: state.drives.clone(),
             };

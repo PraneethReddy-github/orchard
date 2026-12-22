@@ -959,6 +959,7 @@ fn quoted(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use orchard_core::explore::ExplorerState;
     use orchard_core::protocol::{
         Bus, ClipboardState, DesktopState, DriveSpace, Exchanged, ExportState, Imports,
         PhoneRequest, Upkeep, Wireless,
@@ -980,6 +981,7 @@ mod tests {
             wireless: Wireless::default(),
             export: ExportState::default(),
             drives: Vec::new(),
+            explorer: ExplorerState::default(),
         }
     }
 

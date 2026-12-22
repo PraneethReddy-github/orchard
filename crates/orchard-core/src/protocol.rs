@@ -8,7 +8,8 @@ use crate::catalog::{Asset, Filter, Outline, Piece};
 use crate::clips::{Clip, Hidden};
 use crate::convert::Quality;
 use crate::copy::OnConflict;
-use crate::device::{Facts, Link, Trust};
+use crate::device::{Facts, Link, SharingApp, Trust};
+use crate::explore::{Bookmark, ExplorerState, FileDetails, FilePlace, Listing, Match};
 use crate::replica::{Displaced, Ended, Totals};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
@@ -249,6 +250,66 @@ pub enum Request {
         offset: usize,
         limit: usize,
     },
+    /// Apps on a device that share their documents.
+    SharingApps {
+        udid: String,
+    },
+    ListFiles {
+        place: FilePlace,
+        folder: String,
+    },
+    /// Looks for names that contain the text, in a folder and everything below it.
+    FindFiles {
+        place: FilePlace,
+        folder: String,
+        text: String,
+    },
+    FileDetails {
+        place: FilePlace,
+        path: String,
+    },
+    /// Checks that a file can be opened without running anything, and brings a private copy
+    /// of it here if it is on a device.
+    OpenFile {
+        place: FilePlace,
+        path: String,
+    },
+    MakeFolder {
+        place: FilePlace,
+        path: String,
+    },
+    RenameFile {
+        place: FilePlace,
+        path: String,
+        name: String,
+    },
+    /// On this computer, moves to the trash. A device has none, so `forever` must be set.
+    RemoveFiles {
+        place: FilePlace,
+        paths: Vec<String>,
+        forever: bool,
+    },
+    /// Never replaces anything: a taken name gets a number.
+    CopyFiles {
+        from: FilePlace,
+        paths: Vec<String>,
+        to: FilePlace,
+        folder: String,
+    },
+    StopCopy,
+    DismissCopy,
+    /// Shows a device in the file manager of this computer. Read-only.
+    Mount {
+        place: FilePlace,
+    },
+    Unmount {
+        path: String,
+    },
+    AddBookmark(Bookmark),
+    RemoveBookmark {
+        place: FilePlace,
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +467,18 @@ pub enum Reply {
         items: Vec<ExportItem>,
         more: bool,
     },
+    SharingApps(Vec<SharingApp>),
+    Files(Listing),
+    Matches {
+        matches: Vec<Match>,
+        /// The search ended before it saw everything.
+        more: bool,
+    },
+    FileDetails(Box<FileDetails>),
+    /// A file on this computer.
+    File {
+        path: String,
+    },
     PairingCode {
         code: String,
         /// Unix milliseconds.
@@ -513,6 +586,7 @@ pub struct Snapshot {
     pub export: ExportState,
     /// Drives of archives that are connected.
     pub drives: Vec<DriveSpace>,
+    pub explorer: ExplorerState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

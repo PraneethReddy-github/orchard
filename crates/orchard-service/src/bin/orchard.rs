@@ -11,6 +11,7 @@ use orchard_core::clips::{Clip, ClipKind, Hidden};
 use orchard_core::convert::Quality;
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
+use orchard_core::explore::{Entry, EntryKind, FilePlace};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{
     Bus, Check, ConnectedDevice, DriveSpace, ExportFrom, ExportItem, ExportState, ExportWhat,
@@ -133,6 +134,9 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Look at files on a device and copy them. Photos on a device are only read.
+    #[command(subcommand)]
+    Files(FilesCommand),
     /// List the phones that may connect, and what was sent and received.
     Phones,
     /// Offer files to a phone. It fetches them with its shortcut.
@@ -186,6 +190,69 @@ enum ReplicaCommand {
         folder: PathBuf,
         run: String,
         path: String,
+    },
+}
+
+/// A location is a path on this computer, `phone:/DCIM` for the photos of a device or
+/// `org.example.app:/` for the documents of an app.
+#[derive(Subcommand)]
+enum FilesCommand {
+    /// List apps on a device that share their documents.
+    Apps {
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// List a folder.
+    List {
+        location: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Look for names that contain a text, in a folder and everything below it.
+    Find {
+        location: String,
+        text: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Copy files and folders. A taken name gets a number, and nothing is replaced.
+    Copy {
+        #[arg(required = true)]
+        from: Vec<String>,
+        /// The folder that receives them.
+        to: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Make a folder.
+    Folder {
+        location: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    Rename {
+        location: String,
+        name: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Move files to the trash. An app on a device has none and needs `--forever`.
+    Remove {
+        #[arg(required = true)]
+        locations: Vec<String>,
+        #[arg(long)]
+        forever: bool,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    /// Show a device as a read-only folder of this computer. Needs the program ifuse.
+    Mount {
+        location: String,
+        #[command(flatten)]
+        device: Chosen,
+    },
+    Unmount {
+        folder: PathBuf,
     },
 }
 
@@ -411,6 +478,7 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         }
+        Command::Files(command) => return files(&mut client, command, json).await,
         Command::Usage => {
             let Reply::Usage(report) = client.call(Request::Usage).await? else {
                 anyhow::bail!(UNEXPECTED);
@@ -955,6 +1023,200 @@ fn usage_text(report: &UsageReport, drives: &[DriveSpace]) -> String {
         }
     }
     text
+}
+
+/// Splits a location into its place and a path in it.
+async fn locate(
+    client: &mut Client,
+    text: &str,
+    device: &Chosen,
+) -> anyhow::Result<(FilePlace, String)> {
+    let (place, path) = match text.split_once(':') {
+        Some((place, path)) if !place.is_empty() && !place.contains('/') => (place, path),
+        _ => {
+            let path = std::path::absolute(text)?;
+            // Without this, `..` would end at a different folder than in the shell.
+            let parent = path.parent().and_then(|p| p.canonicalize().ok());
+            let path = match (parent, path.file_name()) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => path.canonicalize()?,
+            };
+            let path = path.to_str().context("the path is not valid text")?;
+            return Ok((FilePlace::Computer, path.into()));
+        }
+    };
+    let udid = device.find(client).await?;
+    let place = match place {
+        "phone" => FilePlace::Media { udid },
+        app => FilePlace::App {
+            udid,
+            app: app.into(),
+        },
+    };
+    Ok((place, format!("/{}", path.trim_start_matches('/'))))
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
+
+fn entry_text(name: &str, entry: &Entry) -> String {
+    match entry.kind {
+        EntryKind::Folder => format!("{:>10}  {}/", "", printable(name)),
+        EntryKind::File => format!("{:>10}  {}", size(entry.size), printable(name)),
+        EntryKind::Other => format!("{:>10}  {}", "?", printable(name)),
+    }
+}
+
+async fn files(client: &mut Client, command: FilesCommand, json: bool) -> anyhow::Result<ExitCode> {
+    match command {
+        FilesCommand::Apps { device } => {
+            let udid = device.find(client).await?;
+            let Reply::SharingApps(apps) = client.call(Request::SharingApps { udid }).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&apps)?;
+            } else {
+                for app in apps {
+                    println!("{}  {}", printable(&app.id), printable(&app.name));
+                }
+            }
+        }
+        FilesCommand::List { location, device } => {
+            let (place, folder) = locate(client, &location, &device).await?;
+            let request = Request::ListFiles { place, folder };
+            let Reply::Files(listing) = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&listing)?;
+            } else {
+                for entry in &listing.entries {
+                    println!("{}", entry_text(&entry.name, entry));
+                }
+                if listing.left_out > 0 {
+                    println!("{} more are not shown", listing.left_out);
+                }
+            }
+        }
+        FilesCommand::Find {
+            location,
+            text,
+            device,
+        } => {
+            let (place, folder) = locate(client, &location, &device).await?;
+            let request = Request::FindFiles {
+                place,
+                folder,
+                text,
+            };
+            let Reply::Matches { matches, more } = client.call(request).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&serde_json::json!({ "matches": matches, "more": more }))?;
+            } else {
+                for found in &matches {
+                    println!("{}", entry_text(&found.path, &found.entry));
+                }
+                if more {
+                    println!("the search ended early, so there may be more");
+                }
+            }
+            if matches.is_empty() {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        FilesCommand::Copy { from, to, device } => {
+            let (to, folder) = locate(client, &to, &device).await?;
+            let mut source = None;
+            let mut paths = Vec::new();
+            for location in from {
+                let (place, path) = locate(client, &location, &device).await?;
+                if source.get_or_insert_with(|| place.clone()) != &place {
+                    anyhow::bail!("copy from one place at a time");
+                }
+                paths.push(path);
+            }
+            let from = source.context("choose something to copy")?;
+            let request = Request::CopyFiles {
+                from,
+                paths,
+                to,
+                folder,
+            };
+            client.call(request).await?;
+            let copy = loop {
+                let copy = snapshot(client).await?.explorer.copy;
+                let copy = copy.context(UNEXPECTED)?;
+                if !copy.running {
+                    break copy;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            };
+            if json {
+                print_json(&copy)?;
+            } else {
+                println!("{} of {} files copied", copy.files, copy.total);
+                for left in &copy.failed {
+                    println!("{}: {}", printable(&left.path), printable(&left.reason));
+                }
+                if let Some(problem) = &copy.problem {
+                    println!("{}", printable(problem));
+                }
+            }
+            if copy.failures > 0 || copy.problem.is_some() {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        FilesCommand::Folder { location, device } => {
+            let (place, path) = locate(client, &location, &device).await?;
+            client.call(Request::MakeFolder { place, path }).await?;
+        }
+        FilesCommand::Rename {
+            location,
+            name,
+            device,
+        } => {
+            let (place, path) = locate(client, &location, &device).await?;
+            let request = Request::RenameFile { place, path, name };
+            client.call(request).await?;
+        }
+        FilesCommand::Remove {
+            locations,
+            forever,
+            device,
+        } => {
+            for location in locations {
+                let (place, path) = locate(client, &location, &device).await?;
+                let request = Request::RemoveFiles {
+                    place,
+                    paths: vec![path],
+                    forever,
+                };
+                client.call(request).await?;
+            }
+        }
+        FilesCommand::Mount { location, device } => {
+            let (place, _) = locate(client, &location, &device).await?;
+            let Reply::File { path } = client.call(Request::Mount { place }).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            println!("{path}");
+        }
+        FilesCommand::Unmount { folder } => {
+            let path = std::path::absolute(folder)?;
+            let path = path.to_str().context("the path is not valid text")?.into();
+            client.call(Request::Unmount { path }).await?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn settled_export(client: &mut Client) -> anyhow::Result<ExportState> {

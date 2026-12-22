@@ -89,6 +89,16 @@ impl Paths {
         self.cache.join("pictures")
     }
 
+    /// Private copies of files that other programs opened from a device.
+    pub fn opened(&self) -> PathBuf {
+        self.cache.join("opened")
+    }
+
+    /// Where devices are mounted.
+    pub fn mounts(&self) -> PathBuf {
+        self.runtime.join("mounts")
+    }
+
     pub fn log(&self) -> PathBuf {
         self.data.join("service.log")
     }
