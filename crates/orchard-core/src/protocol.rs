@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::extend::{ApiSettings, EventKind, Integrations};
 use crate::inspect::{CrashReport, Inspected, InstalledApp, LeftOut};
 
 use crate::backup::{Backup, BackupDifference};
@@ -385,6 +386,44 @@ pub enum Request {
     },
     /// Works without the password: it only guards the window, not this account.
     RemoveAppLock,
+    /// Everything that is set up for other programs.
+    Integrations,
+    SetApi {
+        settings: ApiSettings,
+    },
+    /// Answers with the token. Nobody can see it again.
+    AddToken {
+        name: String,
+        can_act: bool,
+    },
+    RemoveToken {
+        id: String,
+    },
+    /// Answers with the secret that signs what is sent.
+    AddHook {
+        url: String,
+        events: Vec<EventKind>,
+    },
+    RemoveHook {
+        id: String,
+    },
+    /// Copies an add-on from a folder. It does nothing until it is allowed.
+    AddAddon {
+        path: String,
+    },
+    /// Allows exactly the add-on with this digest, or nothing any more.
+    AllowAddon {
+        id: String,
+        digest: Option<String>,
+    },
+    /// Also removes what it kept.
+    RemoveAddon {
+        id: String,
+    },
+    /// Sends a trial event to `hook:` or `addon:` and its identifier.
+    TestIntegration {
+        target: String,
+    },
     /// Removes the small pictures that were made of photos. They are made again when needed.
     ClearPictures,
     /// Writes a file or a folder. What tells who somebody is goes away unless `plain` is set.
@@ -634,6 +673,8 @@ pub enum Reply {
     CrashReports(Vec<CrashReport>),
     Log(LogPage),
     AppLock(Option<u16>),
+    Integrations(Box<Integrations>),
+    Secret(#[cfg_attr(test, ts(as = "String"))] Hidden),
     Files(Listing),
     Matches {
         matches: Vec<Match>,

@@ -13,6 +13,7 @@ use orchard_service::desktop::{Desktop, refresh_session_entry};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
+use orchard_service::extend::Extend;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -133,7 +134,14 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         backups.clone(),
         Duration::from_secs(5),
     )?;
+    let extend = Extend::new(
+        hub.clone(),
+        store.clone(),
+        rules.clone(),
+        paths.data.clone(),
+    )?;
     let app = App {
+        extend: extend.clone(),
         rules: rules.clone(),
         backups: backups.clone(),
         drives: drives.clone(),
@@ -178,6 +186,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = backups.clone().run() => {}
         () = explorer.clone().run() => {}
         () = rules.clone().run() => {}
+        () = extend.run() => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}

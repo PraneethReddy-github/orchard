@@ -9,6 +9,7 @@ import { count, duration } from '../format'
 import { t } from '../messages'
 import { type Lock, LockFields } from './AppLock'
 import { CheckPanel } from './CheckPanel'
+import { Integrations } from './Integrations'
 import { call, failureText } from '../service'
 import type { SettingsState } from '../settings'
 
@@ -106,6 +107,7 @@ export function SettingsPage(props: {
       )}
       <LockFields lock={props.lock} />
       <Pictures />
+      <Integrations />
       <CheckPanel />
       {health && (
         <section>

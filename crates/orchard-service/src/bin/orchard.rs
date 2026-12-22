@@ -14,6 +14,7 @@ use orchard_core::convert::Quality;
 use orchard_core::copy::OnConflict;
 use orchard_core::device::{Reading, Trust, mask};
 use orchard_core::explore::{Entry, EntryKind, FilePlace};
+use orchard_core::extend::{ApiSettings, EventKind, Integrations};
 use orchard_core::extract::Wanted;
 use orchard_core::inspect::{Inspected, LeftOut};
 use orchard_core::paths::Paths;
@@ -158,6 +159,11 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         minutes: u16,
     },
+    /// What other programs get: answers over HTTP, news for addresses, and add-ons.
+    Integrations {
+        #[command(subcommand)]
+        change: Option<IntegrationsCommand>,
+    },
     /// Things that happen by themselves. Without more it lists the rules and what they did.
     #[command(subcommand)]
     Rules(RulesCommand),
@@ -248,6 +254,61 @@ struct SaveTo {
     /// Leave names, addresses and identifiers in the saved file.
     #[arg(long, requires = "to")]
     plain: bool,
+}
+
+#[derive(Subcommand)]
+enum IntegrationsCommand {
+    /// Answer programs on this computer that have a token.
+    Api {
+        switch: Switch,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Make a token and show it once.
+    AddToken {
+        name: String,
+        /// It may also run rules.
+        #[arg(long)]
+        act: bool,
+    },
+    RemoveToken {
+        id: String,
+    },
+    /// Send a signed message to an address when something ends. Shows the secret once.
+    AddHook {
+        url: String,
+        /// Such as import_finished, backup_finished, rule_finished or files_received.
+        #[arg(long = "event", required = true, value_parser = event_kind)]
+        events: Vec<EventKind>,
+    },
+    RemoveHook {
+        id: String,
+    },
+    /// Copy an add-on from a folder. It does nothing until it is allowed.
+    AddAddon {
+        folder: PathBuf,
+    },
+    /// Show what an add-on asks for, and allow exactly that with the digest that is shown.
+    Allow {
+        id: String,
+        #[arg(long)]
+        digest: Option<String>,
+    },
+    Block {
+        id: String,
+    },
+    /// Also removes what it kept.
+    RemoveAddon {
+        id: String,
+    },
+    /// Send a trial event to `hook:` or `addon:` and its identifier.
+    Test {
+        target: String,
+    },
+}
+
+fn event_kind(text: &str) -> Result<EventKind, String> {
+    serde_json::from_value(text.into()).map_err(|_| "there is no such event".into())
 }
 
 #[derive(Subcommand)]
@@ -792,6 +853,7 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 Some(minutes) => println!("on, after {minutes} min without input"),
             }
         }
+        Command::Integrations { change } => integrations(change, &mut client, json).await?,
         Command::Inspect(command) => inspect(command, &mut client, json).await?,
         Command::Rules(command) => return rules(command, &mut client, &socket, json).await,
         Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
@@ -1468,6 +1530,120 @@ fn background(switch: Option<Switch>, json: bool) -> anyhow::Result<ExitCode> {
         println!("{}", if on { "on" } else { "off" });
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn integrations(
+    change: Option<IntegrationsCommand>,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    let state = match client.call(Request::Integrations).await? {
+        Reply::Integrations(state) => *state,
+        _ => anyhow::bail!(UNEXPECTED),
+    };
+    let request = match change {
+        None if json => return print_json(&state),
+        None => {
+            show_integrations(&state);
+            return Ok(());
+        }
+        Some(IntegrationsCommand::Api { switch, port }) => Request::SetApi {
+            settings: ApiSettings {
+                on: matches!(switch, Switch::On),
+                port: port.unwrap_or(state.api.port),
+            },
+        },
+        Some(IntegrationsCommand::AddToken { name, act }) => {
+            Request::AddToken { name, can_act: act }
+        }
+        Some(IntegrationsCommand::RemoveToken { id }) => Request::RemoveToken { id },
+        Some(IntegrationsCommand::AddHook { url, events }) => Request::AddHook { url, events },
+        Some(IntegrationsCommand::RemoveHook { id }) => Request::RemoveHook { id },
+        Some(IntegrationsCommand::AddAddon { folder }) => Request::AddAddon {
+            path: std::path::absolute(folder)?
+                .to_str()
+                .context("its name is not valid text")?
+                .into(),
+        },
+        Some(IntegrationsCommand::Allow { id, digest }) => {
+            let addon = state.addons.into_iter().find(|a| a.id == id);
+            let addon = addon.context("there is no such add-on")?;
+            let manifest = addon.manifest.context("it cannot be used")?;
+            let Some(digest) = digest else {
+                println!("{} asks for:", printable(&manifest.name));
+                println!("  {}", names_of(&manifest.permissions));
+                println!("It runs on: {}", names_of(&manifest.events));
+                anyhow::bail!(
+                    "nothing was allowed yet: add --digest {} to allow this",
+                    addon.digest
+                );
+            };
+            Request::AllowAddon {
+                id,
+                digest: Some(digest),
+            }
+        }
+        Some(IntegrationsCommand::Block { id }) => Request::AllowAddon { id, digest: None },
+        Some(IntegrationsCommand::RemoveAddon { id }) => Request::RemoveAddon { id },
+        Some(IntegrationsCommand::Test { target }) => Request::TestIntegration { target },
+    };
+    match client.call(request).await? {
+        Reply::Secret(secret) if json => {
+            print_json(&serde_json::json!({ "secret": secret.0 }))?;
+        }
+        Reply::Secret(secret) => {
+            println!("{}", secret.0);
+            eprintln!("Keep it now. It cannot be shown again.");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// As they are written in a manifest.
+fn names_of(list: &[impl serde::Serialize]) -> String {
+    let names = list.iter().filter_map(|one| {
+        let name = serde_json::to_value(one).ok()?;
+        name.as_str().map(str::to_owned)
+    });
+    let names: Vec<_> = names.collect();
+    match names.is_empty() {
+        true => "nothing more".into(),
+        false => names.join(", "),
+    }
+}
+
+fn show_integrations(state: &Integrations) {
+    match (&state.api_problem, state.api.on) {
+        (Some(problem), true) => println!("api: {problem}"),
+        (None, true) => println!("api: http://127.0.0.1:{}/v1/", state.api.port),
+        (_, false) => println!("api: off"),
+    }
+    for token in &state.tokens {
+        let may = if token.can_act { "act" } else { "read" };
+        println!("token {}  {}  {may}", token.id, printable(&token.name));
+    }
+    for hook in &state.hooks {
+        let events = names_of(&hook.events);
+        println!("hook:{}  {}  {events}", hook.id, printable(&hook.url));
+    }
+    for addon in &state.addons {
+        let about = match (&addon.problem, addon.allowed) {
+            (Some(problem), _) => printable(problem),
+            (None, true) => "allowed".into(),
+            (None, false) => "not allowed yet".into(),
+        };
+        println!("addon:{}  {about}", printable(&addon.id));
+    }
+    for delivery in &state.deliveries {
+        println!(
+            "{}  {}  {}  {}",
+            date(delivery.event.at),
+            printable(&delivery.target),
+            names_of(&[delivery.state]),
+            printable(delivery.answer.as_deref().unwrap_or("-")),
+        );
+    }
 }
 
 async fn inspect(command: InspectCommand, client: &mut Client, json: bool) -> anyhow::Result<()> {

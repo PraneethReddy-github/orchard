@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "id": "import-log",
+  "name": "Import log",
+  "version": "1.0",
+  "description": "Writes a line into a table after every import: when, how many files, and how large the import folder is now.",
+  "run": "import-log.py",
+  "events": ["import_finished"],
+  "permissions": ["archive"]
+}

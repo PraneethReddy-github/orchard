@@ -1,5 +1,7 @@
 //! The per-user service, plus the client the CLI and desktop app share.
 
+mod addons;
+mod api;
 pub mod applock;
 pub mod backups;
 pub mod client;
@@ -8,7 +10,9 @@ pub mod diagnose;
 pub mod exchange;
 pub mod explorer;
 pub mod exporter;
+pub mod extend;
 pub mod gallery;
+mod hooks;
 pub mod hub;
 pub mod importer;
 pub mod inspector;

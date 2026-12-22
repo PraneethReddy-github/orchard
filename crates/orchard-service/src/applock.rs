@@ -75,10 +75,7 @@ impl AppLock {
                 return Err(refused(format!("Use at least {SHORTEST} characters.")));
             }
             (Some(new), _) => {
-                let mut salt = [0; 16];
-                std::fs::File::open("/dev/urandom")
-                    .and_then(|mut random| random.read_exact(&mut salt))
-                    .map_err(|error| refused(format!("No password can be kept: {error}.")))?;
+                let salt = random()?;
                 Secret {
                     salt,
                     rounds: ROUNDS,
@@ -134,6 +131,14 @@ impl AppLock {
     fn keep(&self, secret: Option<Secret>) -> Result<(), Failure> {
         lock(&self.store).set_value(KEY, &secret).map_err(storage)
     }
+}
+
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], Failure> {
+    let mut bytes = [0; N];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut random| random.read_exact(&mut bytes))
+        .map_err(|error| refused(format!("This computer gives no random numbers: {error}.")))?;
+    Ok(bytes)
 }
 
 fn hash(password: &str, salt: &[u8], rounds: u32) -> [u8; 32] {

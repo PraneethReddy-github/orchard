@@ -308,18 +308,23 @@ async fn addresses_of(host: &str, port: u16) -> Result<Vec<IpAddr>, Problem> {
     Ok(own)
 }
 
-/// Connects like a phone would, with the authorities that phones know. The error says why a
-/// phone would refuse.
-async fn is_trusted(host: &str, address: SocketAddr) -> Result<(), String> {
+/// Trusts the public authorities and nobody else.
+pub(crate) fn known_authorities() -> Result<ClientConfig, String> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     #[expect(deprecated, reason = "the ring provider only has this constructor")]
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
+    Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| error.to_string())?
         .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_no_client_auth())
+}
+
+/// Connects like a phone would, with the authorities that phones know. The error says why a
+/// phone would refuse.
+async fn is_trusted(host: &str, address: SocketAddr) -> Result<(), String> {
+    let config = known_authorities()?;
     let name = ServerName::try_from(host.to_owned()).map_err(|error| error.to_string())?;
     let connect = async {
         let stream = tokio::net::TcpStream::connect(address).await?;

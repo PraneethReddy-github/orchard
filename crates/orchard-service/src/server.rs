@@ -27,6 +27,7 @@ use crate::diagnose::{System, diagnose};
 use crate::exchange::Exchange;
 use crate::explorer::Explorer;
 use crate::exporter::Exporter;
+use crate::extend::Extend;
 use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
@@ -63,6 +64,7 @@ pub struct App {
     /// Where the desktop looks for programs to start with the session.
     pub inspector: Arc<Inspector>,
     pub lock: Arc<AppLock>,
+    pub extend: Arc<Extend>,
     pub autostart: PathBuf,
     pub units: PathBuf,
     pub shared: PathBuf,
@@ -358,6 +360,28 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         }
         Request::Unlock { password } => app.lock.unlock(&password.0).map(|()| Reply::Done),
         Request::RemoveAppLock => app.lock.remove().map(|()| Reply::Done),
+        Request::Integrations => {
+            let state = app.extend.state()?;
+            Ok(Reply::Integrations(Box::new(state)))
+        }
+        Request::SetApi { settings } => app.extend.set_api(settings).map(|()| Reply::Done),
+        Request::AddToken { name, can_act } => app
+            .extend
+            .add_token(&name, can_act)
+            .map(|secret| Reply::Secret(Hidden(secret))),
+        Request::RemoveToken { id } => app.extend.remove_token(&id).map(|()| Reply::Done),
+        Request::AddHook { url, events } => app
+            .extend
+            .add_hook(&url, events)
+            .map(|secret| Reply::Secret(Hidden(secret))),
+        Request::RemoveHook { id } => app.extend.remove_hook(&id).map(|()| Reply::Done),
+        Request::AddAddon { path } => app.extend.add_addon(&path).map(|()| Reply::Done),
+        Request::AllowAddon { id, digest } => app
+            .extend
+            .allow_addon(&id, digest.as_deref())
+            .map(|()| Reply::Done),
+        Request::RemoveAddon { id } => app.extend.remove_addon(&id).map(|()| Reply::Done),
+        Request::TestIntegration { target } => app.extend.test(&target).map(|()| Reply::Done),
         Request::ClearPictures => {
             gallery.clear_pictures();
             Ok(Reply::Done)

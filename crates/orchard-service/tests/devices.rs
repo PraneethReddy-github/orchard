@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::device::{Battery, BusEvent, Facts, Link, Reading, Trust};
+use orchard_core::extend::{ApiSettings, Delivery, DeliveryState, EventKind, Integrations};
 use orchard_core::inspect::Inspected;
 use orchard_core::protocol::{Bus, ErrorCode, Reply, Request, Snapshot};
 use orchard_core::store::{Settings, Store, Theme};
@@ -15,6 +16,7 @@ use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
+use orchard_service::extend::Extend;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -114,7 +116,16 @@ impl Fixture {
             Duration::from_millis(20),
         )
         .unwrap();
+        let extend = Extend::new(
+            hub.clone(),
+            store.clone(),
+            rules.clone(),
+            dir.path().join("extend"),
+        )
+        .unwrap();
+        tokio::spawn(extend.clone().run());
         let app = App {
+            extend,
             drives,
             hub: hub.clone(),
             importer,
@@ -747,4 +758,295 @@ async fn a_log_needs_consent_and_saved_files_do_not_tell_whose_they_are() {
     assert!(summary.contains("iPhone17,1") && !summary.contains("\"phone-a\""));
     let no_picture = client.call(save(Inspected::Screenshot, false)).await;
     assert_eq!(refused(no_picture), ErrorCode::BadRequest);
+}
+
+async fn state(client: &mut Client) -> Integrations {
+    match client.call(Request::Integrations).await.unwrap() {
+        Reply::Integrations(state) => *state,
+        other => panic!("wrong reply: {other:?}"),
+    }
+}
+
+async fn secret(client: &mut Client, request: Request) -> String {
+    match client.call(request).await.unwrap() {
+        Reply::Secret(secret) => secret.0,
+        other => panic!("wrong reply: {other:?}"),
+    }
+}
+
+async fn delivered(client: &mut Client, target: &str) -> Delivery {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let state = state(client).await;
+            let over = |d: &&Delivery| {
+                d.target == target
+                    && (matches!(d.state, DeliveryState::Done | DeliveryState::Failed)
+                        || d.answer.is_some())
+            };
+            if let Some(found) = state.deliveries.iter().find(over) {
+                return found.clone();
+            }
+            tokio::time::sleep(QUICK).await;
+        }
+    })
+    .await
+    .expect("nothing was delivered")
+}
+
+/// One request over a plain connection, as another program would send it.
+async fn ask(port: u16, request: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn programs_only_get_answers_with_a_token() {
+    let f = Fixture::start().await;
+    f.bus.attach(device("phone-a", "A", Trust::Trusted));
+    until(&mut f.updates().await, |s| {
+        trust_of(s, "phone-a") == Some(Trust::Trusted)
+    })
+    .await;
+    let mut client = f.client().await;
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+    );
+    let settings = |on| Request::SetApi {
+        settings: ApiSettings { on, port },
+    };
+    client.call(settings(true)).await.unwrap();
+    let token = |can_act| Request::AddToken {
+        name: "script".into(),
+        can_act,
+    };
+    let reader = secret(&mut client, token(false)).await;
+    let actor = secret(&mut client, token(true)).await;
+    assert_ne!(reader, actor);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(QUICK).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let line = |what: &str, host: &str, token: &str, more: &str| {
+        format!(
+            "{what} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n{more}\r\n"
+        )
+    };
+    let here = format!("127.0.0.1:{port}");
+    let answer = ask(port, &line("GET /v1/devices", &here, &reader, "")).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("iPhone17,1") && !answer.contains("serial-phone-a"));
+    for (request, status) in [
+        (line("GET /v1/devices", &here, "guess", ""), 401),
+        (line("GET /v1/devices", "example.org", &reader, ""), 403),
+        (
+            line(
+                "GET /v1/devices",
+                &here,
+                &reader,
+                "Origin: http://a.org\r\n",
+            ),
+            403,
+        ),
+        (line("POST /v1/rules/x/run", &here, &reader, ""), 403),
+        (line("POST /v1/rules/x/run", &here, &actor, ""), 409),
+        (line("GET /v1/clipboard", &here, &actor, ""), 404),
+        (line("DELETE /v1/devices", &here, &actor, ""), 405),
+    ] {
+        let answer = ask(port, &request).await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{request}{answer}"
+        );
+    }
+    // Gone at once after it was taken back or switched off.
+    let id = state(&mut client).await.tokens[0].id.clone();
+    client.call(Request::RemoveToken { id }).await.unwrap();
+    let answer = ask(port, &line("GET /v1/devices", &here, &reader, "")).await;
+    assert!(answer.starts_with("HTTP/1.1 401"));
+    client.call(settings(false)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(QUICK).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_gets_signed_news_and_is_tried_again() {
+    let f = Fixture::start().await;
+    let mut client = f.client().await;
+    let receiver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", receiver.local_addr().unwrap());
+    let refused = client
+        .call(Request::AddHook {
+            url: "http://example.org/".into(),
+            events: vec![EventKind::ImportFinished],
+        })
+        .await;
+    assert!(refused.is_err());
+    let add = Request::AddHook {
+        url,
+        events: vec![EventKind::ImportFinished],
+    };
+    let key = secret(&mut client, add).await;
+    let id = state(&mut client).await.hooks[0].id.clone();
+    let target = format!("hook:{id}");
+    let test = Request::TestIntegration {
+        target: target.clone(),
+    };
+    let mut texts = Vec::new();
+    for status in ["204 No Content", "500 Oh"] {
+        client.call(test.clone()).await.unwrap();
+        let (mut stream, _) = receiver.accept().await.unwrap();
+        let mut text = String::new();
+        let mut buffer = [0; 4096];
+        while !text.contains("}") {
+            let count = stream.read(&mut buffer).await.unwrap();
+            text.push_str(std::str::from_utf8(&buffer[..count]).unwrap());
+        }
+        let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        texts.push(text);
+        let wanted = match status.starts_with("204") {
+            true => DeliveryState::Done,
+            false => DeliveryState::Waiting,
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state(&mut client).await.deliveries[0].state != wanted {
+                tokio::time::sleep(QUICK).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    assert!(texts[0].contains("orchard-signature: ") && texts[0].contains(r#""kind":"test""#));
+    assert!(!texts[0].contains(&key));
+    let last = &state(&mut client).await.deliveries[0];
+    assert_eq!(
+        last.answer.as_deref(),
+        Some("The receiver answered with 500.")
+    );
+    client.call(Request::RemoveHook { id }).await.unwrap();
+    assert!(state(&mut client).await.deliveries.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addon_only_gets_what_it_was_allowed() {
+    let f = Fixture::start().await;
+    let mut client = f.client().await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let display = {
+        use std::os::linux::net::SocketAddrExt;
+        let name = format!("orchard-test-{port}");
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
+        std::os::unix::net::UnixListener::bind_addr(&address).unwrap()
+    };
+    let from = f.dir.path().join("from");
+    std::fs::create_dir(&from).unwrap();
+    let write = |permissions: &str| {
+        let manifest = format!(
+            r#"{{"api":1,"id":"look","name":"Look","version":"1","run":"look.py","events":["import_finished"],"permissions":[{permissions}]}}"#
+        );
+        std::fs::write(from.join("addon.json"), manifest).unwrap();
+    };
+    let program = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+event = json.load(sys.stdin)
+def can(work):
+    try:
+        work()
+        return "yes"
+    except OSError:
+        return "no"
+open("/data/runs", "a").write("x")
+print(
+    event["kind"],
+    "network", "yes" if len(socket.if_nameindex()) > 1 else "no",
+    "this computer", can(lambda: socket.create_connection(("127.0.0.1", {port}), 2)),
+    "display", can(lambda: socket.socket(socket.AF_UNIX).connect("\\0orchard-test-{port}")),
+    "home", can(lambda: os.listdir("{home}")),
+    "change", can(lambda: open("/addon/new", "w")),
+    "secrets", ",".join(sorted(k for k in os.environ if k not in ("HOME", "PATH", "LANG", "PWD", "LC_CTYPE", "SHLVL", "_"))) or "none",
+)
+"#,
+        home = f.dir.path().display(),
+    );
+    std::fs::write(from.join("look.py"), program).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(from.join("look.py"), mode).unwrap();
+    let add = Request::AddAddon {
+        path: from.to_str().unwrap().into(),
+    };
+    let target = "addon:look".to_owned();
+    let test = Request::TestIntegration {
+        target: target.clone(),
+    };
+    for (permissions, network) in [("", "no"), (r#""network""#, "yes")] {
+        write(permissions);
+        client.call(add.clone()).await.unwrap();
+        let addon = state(&mut client).await.addons.remove(0);
+        // Also after an update that wants more, it waits for the person.
+        assert!(!addon.allowed);
+        assert!(client.call(test.clone()).await.is_err());
+        let allow = |digest: &str| Request::AllowAddon {
+            id: "look".into(),
+            digest: Some(digest.into()),
+        };
+        assert!(client.call(allow("other")).await.is_err());
+        client.call(allow(&addon.digest)).await.unwrap();
+        client.call(test.clone()).await.unwrap();
+        let done = delivered(&mut client, &target).await;
+        let answer = done.answer.unwrap();
+        // The container has no program for a network of its own, and then nothing may run.
+        if network == "yes"
+            && std::process::Command::new("pasta")
+                .arg("--version")
+                .output()
+                .is_err()
+        {
+            assert!(answer.contains("passt"), "{answer}");
+            return;
+        }
+        assert_eq!(
+            answer,
+            format!(
+                "test network {network} this computer no display no home no change no secrets none"
+            ),
+        );
+        // So that the next round waits for its own.
+        while state(&mut client).await.deliveries[0].state != DeliveryState::Done {
+            tokio::time::sleep(QUICK).await;
+        }
+        let block = Request::RemoveAddon { id: "look".into() };
+        let kept = f.dir.path().join("extend/addon-data/look/runs");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"x");
+        client.call(block).await.unwrap();
+        assert!(!kept.exists());
+    }
+    drop((display, listener));
 }

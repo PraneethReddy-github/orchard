@@ -21,6 +21,7 @@ use orchard_service::client::{Client, ClientError, Updates};
 use orchard_service::exchange::Exchange;
 use orchard_service::explorer::{Explorer, Tools};
 use orchard_service::exporter::Exporter;
+use orchard_service::extend::Extend;
 use orchard_service::gallery::Gallery;
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
@@ -104,7 +105,16 @@ impl Service {
             pause,
         )
         .unwrap();
+        let extend = Extend::new(
+            hub.clone(),
+            store.clone(),
+            rules.clone(),
+            dir.join("extend"),
+        )
+        .unwrap();
+        tokio::spawn(extend.clone().run());
         let app = App {
+            extend,
             rules: rules.clone(),
             drives: drives.clone(),
             hub: hub.clone(),

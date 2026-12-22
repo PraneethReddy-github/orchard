@@ -485,6 +485,45 @@ const scenes = {
     await app.sees("1 item");
   },
 
+  async integrations({ start }) {
+    const app = await start({
+      devices: [{ ...phone, media: "phone" }],
+      size: small,
+      files: { ...camera(), "archive/.keep": "" },
+    });
+    await app.sees("71.4 GB free");
+    const cli = async (...args) => {
+      const done = await app.cli(...args);
+      assert.equal(done.code, 0, `${args.join(" ")}: ${JSON.stringify(done)}`);
+      return done.out;
+    };
+    await cli(
+      "integrations",
+      "add-addon",
+      join(import.meta.dirname, "../../examples/addons/import-log"),
+    );
+    await app.click("Settings");
+    await app.sees("Other programs");
+    await app.run(`document.querySelector('.integrations summary').click()`);
+    await app.sees("Writes a line into a table");
+    await app.click("Allow");
+    await app.sees("It may read all photos in the import folder.");
+    await app.shoot("addon-1366-light");
+    await app.run(
+      `document.querySelector('.integrations dialog .primary').click()`,
+    );
+    await app.sees("Stop allowing");
+    await cli("integrations", "add-token", "script");
+    await cli("import", join(app.home, "archive"));
+    await app.sees("3 files noted.");
+    await app.run(`document.querySelector('.integrations').scrollIntoView()`);
+    await app.shoot("integrations-1366-light");
+    // A second import finds nothing new, so there is nothing to tell.
+    await cli("import", join(app.home, "archive"));
+    const state = JSON.parse(await cli("--json", "integrations"));
+    assert.equal(state.deliveries.length, 1);
+  },
+
   async lock({ start }) {
     const app = await start({ devices: [phone], size: small });
     await app.sees("71.4 GB free");

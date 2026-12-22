@@ -10,6 +10,7 @@ pub mod copy;
 pub mod device;
 mod exif;
 pub mod explore;
+pub mod extend;
 pub mod extract;
 pub mod inspect;
 pub mod media;
