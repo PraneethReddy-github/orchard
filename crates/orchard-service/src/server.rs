@@ -30,6 +30,7 @@ use crate::gallery::Gallery;
 use crate::hub::Hub;
 use crate::importer::Importer;
 use crate::keeper::Keeper;
+use crate::menus::show_in_file_managers;
 use crate::pasteboard::Pasteboard;
 use crate::space::Drives;
 
@@ -56,6 +57,7 @@ pub struct App {
     pub retry_wireless: Arc<Notify>,
     /// Where the desktop looks for programs to start with the session.
     pub autostart: PathBuf,
+    pub shared: PathBuf,
 }
 
 /// Held for the life of the service so a second instance cannot start.
@@ -383,17 +385,34 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::Settings => app.hub.settings().map(Reply::Settings),
         Request::SaveSettings { settings } => {
             // First, so that a failure leaves the setting as it was.
-            let was_on = app.hub.settings()?.desktop.start_with_session;
-            let is_on = settings.desktop.start_with_session;
-            if is_on != was_on {
-                start_with_session(&app.autostart, is_on).map_err(|error| Failure {
+            let was = app.hub.settings()?.desktop;
+            let (was_on, is_on) = (was.start_with_session, settings.desktop.start_with_session);
+            let (was_shown, is_shown) = (was.file_managers, settings.desktop.file_managers);
+            if is_shown != was_shown {
+                show_in_file_managers(&app.shared, is_shown).map_err(|error| Failure {
                     code: ErrorCode::Internal,
-                    message: format!("The start with the session could not be changed: {error}."),
+                    message: format!("The menus of file managers could not be changed: {error}."),
+                })?;
+            }
+            if is_on != was_on {
+                start_with_session(&app.autostart, is_on).map_err(|error| {
+                    if is_shown != was_shown {
+                        let _ = show_in_file_managers(&app.shared, was_shown);
+                    }
+                    Failure {
+                        code: ErrorCode::Internal,
+                        message: format!(
+                            "The start with the session could not be changed: {error}."
+                        ),
+                    }
                 })?;
             }
             if let Err(failure) = app.hub.save_settings(&settings) {
                 if is_on != was_on {
                     let _ = start_with_session(&app.autostart, was_on);
+                }
+                if is_shown != was_shown {
+                    let _ = show_in_file_managers(&app.shared, was_shown);
                 }
                 return Err(failure);
             }

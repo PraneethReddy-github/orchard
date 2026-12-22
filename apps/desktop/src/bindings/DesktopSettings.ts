@@ -8,4 +8,8 @@ shortcuts: boolean,
 /**
  * Keep the service ready from login on.
  */
-start_with_session: boolean, };
+start_with_session: boolean, 
+/**
+ * Adds “Send to iPhone” to Dolphin and Nautilus.
+ */
+file_managers: boolean, };

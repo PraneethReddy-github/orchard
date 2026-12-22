@@ -1,6 +1,6 @@
 /** Checks each device state in the real app and keeps a screenshot of it. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import https from "node:https";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -852,6 +852,20 @@ const scenes = {
     const { folder } = (await app.request("snapshot")).data.wireless;
     assert.deepEqual((await readdir(folder)).sort(), names.split("\n"));
     await app.click("Settings");
+    await app.click("Show “Send to iPhone” in Dolphin and Nautilus");
+    await app.sees("Right-click files or folders");
+    // The way Nautilus runs it: with names from the folder that it shows.
+    const script = join(app.home, "data/nautilus/scripts/Send to iPhone");
+    await writeFile(join(app.home, "-one more.txt"), "x");
+    execFileSync(script, ["-one more.txt"], { cwd: app.home, env: app.env });
+    const { items: all } = await phone("GET", "outbox");
+    // No name can be taken for an option of a program.
+    assert.equal(all.at(-1).name, "_one more.txt");
+    // Places like a search have no files to give.
+    const { stderr } = spawnSync(script, [], { env: app.env });
+    assert.match(stderr.toString(), /only files on this computer/);
+    const [entry] = await readdir(join(app.home, "data/kio/servicemenus"));
+    assert.match(entry, /\.desktop$/);
     await app.click("Dark");
     await app.click("Send & receive");
     // Another setting was saved by the window, and the route was not touched.

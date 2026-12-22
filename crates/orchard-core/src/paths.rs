@@ -14,6 +14,8 @@ pub struct Paths {
     pub runtime: PathBuf,
     /// Entries here are started with the session.
     pub autostart: PathBuf,
+    /// Where other programs of this user look for data, such as menu entries.
+    pub shared: PathBuf,
     /// Files from phones go here unless the user chooses another folder.
     pub received: PathBuf,
 }
@@ -32,10 +34,10 @@ impl Paths {
         let runtime = absolute("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))?;
         let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        let shared = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
         Ok(Self {
-            data: absolute("XDG_DATA_HOME")
-                .unwrap_or_else(|| home.join(".local/share"))
-                .join(SLUG),
+            data: shared.join(SLUG),
+            shared,
             cache: absolute("XDG_CACHE_HOME")
                 .unwrap_or_else(|| home.join(".cache"))
                 .join(SLUG),
@@ -51,6 +53,7 @@ impl Paths {
             cache: root.join("cache"),
             runtime: root.join("run"),
             autostart: root.join("autostart"),
+            shared: root.join("share"),
             received: root.join("received"),
         }
     }

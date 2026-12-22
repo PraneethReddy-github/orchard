@@ -87,6 +87,8 @@ pub struct DesktopSettings {
     pub shortcuts: bool,
     /// Keep the service ready from login on.
     pub start_with_session: bool,
+    /// Adds “Send to iPhone” to Dolphin and Nautilus.
+    pub file_managers: bool,
 }
 
 impl Default for DesktopSettings {
@@ -96,6 +98,7 @@ impl Default for DesktopSettings {
             notifications: true,
             shortcuts: false,
             start_with_session: false,
+            file_managers: false,
         }
     }
 }

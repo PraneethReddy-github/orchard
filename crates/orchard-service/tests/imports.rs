@@ -101,6 +101,7 @@ impl Service {
             exchange,
             retry_wireless: Arc::default(),
             autostart: dir.join("autostart"),
+            shared: dir.join("share"),
         };
         let lock = InstanceLock::acquire(&dir.join("lock")).unwrap().unwrap();
         let socket = dir.join("sock");

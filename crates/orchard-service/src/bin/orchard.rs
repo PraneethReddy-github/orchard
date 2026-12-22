@@ -26,6 +26,7 @@ use orchard_core::replica::{self, Class};
 use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
 use orchard_core::verify::{Depth, Problem, verify};
 use orchard_service::client::{Client, ClientError};
+use orchard_service::desktop::tell_once;
 use orchard_service::importer::usable_folder;
 use orchard_service::keeper::{CLOCK_SLACK_NS, run_name};
 use serde::Serialize;
@@ -151,7 +152,10 @@ enum Command {
         /// Name or identifier. Can be left out if there is only one phone.
         #[arg(long)]
         phone: Option<String>,
-        #[arg(required = true)]
+        /// Tell the result in a notification, for programs without a terminal.
+        #[arg(long)]
+        notify: bool,
+        #[arg(required_unless_present = "notify")]
         paths: Vec<PathBuf>,
     },
     /// Check an archive against its own records. Works offline and without the service.
@@ -440,9 +444,15 @@ struct Chosen {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Options::parse()).await {
+    let options = Options::parse();
+    let notify = matches!(options.command, Command::Send { notify: true, .. });
+    match run(options).await {
         Ok(code) => code,
         Err(error) => {
+            if notify {
+                let text = printable(&error.to_string());
+                let _ = tell_once("Nothing was offered to the phone", &text).await;
+            }
             eprintln!("orchard: {error}");
             ExitCode::from(match error.downcast_ref::<ClientError>() {
                 Some(ClientError::NotRunning) => 3,
@@ -654,8 +664,23 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 print!("{}", phones_text(&wireless));
             }
         }
-        Command::Send { phone, paths } => {
-            let phones = snapshot(&mut client).await?.wireless.phones;
+        Command::Send {
+            phone,
+            notify,
+            paths,
+        } => {
+            anyhow::ensure!(!paths.is_empty(), "only files on this computer can be sent");
+            let mut phones = snapshot(&mut client).await?.wireless.phones;
+            if phone.is_none() {
+                phones.retain(|phone| phone.rights.get_files);
+            }
+            if notify && phone.is_none() && phones.len() != 1 {
+                anyhow::bail!(if phones.is_empty() {
+                    "No phone may fetch files yet. Connect one in Send & receive."
+                } else {
+                    "Several phones may fetch files. Choose one in Send & receive."
+                });
+            }
             let phone = chosen_phone(&phones, phone.as_deref())?;
             let absolute = |path: &PathBuf| {
                 let path = std::path::absolute(path)?;
@@ -667,8 +692,12 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 paths: paths.iter().map(absolute).collect::<anyhow::Result<_>>()?,
             };
             client.call(request).await?;
+            let text = format!("{} can fetch it now.", printable(&phone.name));
+            if notify && tell_once("Ready for the phone", &text).await.is_err() {
+                eprintln!("the notification could not be shown");
+            }
             if !json {
-                println!("Ready. {} can fetch it now.", printable(&phone.name));
+                println!("Ready. {text}");
             }
         }
         Command::Copy { entry } => {

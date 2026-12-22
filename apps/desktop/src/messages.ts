@@ -56,6 +56,9 @@ const en = {
   'settings.desktop.shortcuts.help':
     'One shows the clipboard history, the other switches private mode. Your desktop asks once and lets you change the keys.',
   'settings.desktop.start_with_session': 'Start in the background when I log in',
+  'settings.desktop.file_managers': 'Show “Send to iPhone” in Dolphin and Nautilus',
+  'settings.desktop.file_managers.help':
+    'Right-click files or folders. In Nautilus it is below “Scripts”. The phone fetches them with its shortcut from Send & receive. With several phones, choose one there instead.',
   'settings.clipboard': 'Clipboard history',
   'settings.clipboard.on': 'Keep what I copy',
   'settings.clipboard.persist': 'Also after a restart',

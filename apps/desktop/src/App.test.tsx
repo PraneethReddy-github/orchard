@@ -42,6 +42,7 @@ vi.mock('@tauri-apps/api/core', () => ({
             notifications: true,
             shortcuts: false,
             start_with_session: false,
+            file_managers: false,
           },
         },
       })

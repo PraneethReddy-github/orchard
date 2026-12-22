@@ -11,6 +11,7 @@ pub mod gallery;
 pub mod hub;
 pub mod importer;
 pub mod keeper;
+pub mod menus;
 mod pack;
 pub mod pasteboard;
 pub mod server;

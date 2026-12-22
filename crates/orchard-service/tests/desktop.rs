@@ -10,7 +10,7 @@ use std::time::Duration;
 use orchard_clipboard::{ClipboardError, Reason};
 use orchard_core::protocol::{DesktopState, Imports, Snapshot};
 use orchard_core::store::{DesktopSettings, JobState, JobSummary, Settings, Store, WaitFor};
-use orchard_service::desktop::Desktop;
+use orchard_service::desktop::{Desktop, tell_once};
 use orchard_service::hub::{Hub, Timing};
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::simulation::SimulatedBus;
@@ -380,6 +380,12 @@ async fn the_desktop_shows_the_state_and_reaches_the_service() {
     let shown = next(&mut told, "the notification").await;
     let (title, body) = ("Import complete", "9 files imported and verified.");
     assert_eq!(shown, Bubble::Shown(2, title.into(), body.into()));
+    // A program that a file manager started has no other way to answer.
+    tell_once("Ready", "<b>Mara").await.unwrap();
+    let Bubble::Shown(3, title, body) = next(&mut told, "the answer").await else {
+        panic!("nothing was told")
+    };
+    assert_eq!((title.as_str(), body.contains('<')), ("Ready", false));
 
     // Only the desktop itself can report a click, and only on what was shown.
     let stranger = zbus::Connection::session().await.unwrap();

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -553,6 +554,29 @@ impl Told {
     }
 }
 
+/// Tells the person something from a program that runs without a window or terminal.
+pub async fn tell_once(title: &str, body: &str) -> zbus::Result<()> {
+    const BUBBLES: &str = "org.freedesktop.Notifications";
+    let hints: HashMap<&str, Variant> = HashMap::new();
+    let nothing: &[&str] = &[];
+    let text = plain(body);
+    let content = (
+        product::NAME,
+        0_u32,
+        product::APP_ID,
+        title,
+        text,
+        nothing,
+        hints,
+        -1_i32,
+    );
+    let bus = zbus::Connection::session().await?;
+    let path = "/org/freedesktop/Notifications";
+    bus.call_method(Some(BUBBLES), path, Some(BUBBLES), "Notify", &content)
+        .await
+        .map(drop)
+}
+
 async fn tell_news(
     mut snapshots: watch::Receiver<Snapshot>,
     mut settings: watch::Receiver<Settings>,
@@ -873,7 +897,7 @@ async fn listen_for_shortcuts(
 }
 
 /// Marks an entry as made by this program, so that nobody else's is ever changed.
-const MANAGED: &str = "X-Orchard-Managed=true";
+pub(crate) const MANAGED: &str = "X-Orchard-Managed=true";
 
 /// Adds or removes the entry that starts the service with the session.
 pub fn start_with_session(folder: &Path, on: bool) -> io::Result<()> {
@@ -899,7 +923,7 @@ pub fn start_with_session(folder: &Path, on: bool) -> io::Result<()> {
         exec_line()?,
         product::APP_ID,
     );
-    replace(&entry, &text)
+    replace(&entry, &text, 0o644)
 }
 
 /// The program may have moved since the entry was made. Whatever else the person or the
@@ -921,7 +945,7 @@ pub fn refresh_session_entry(folder: &Path) -> io::Result<()> {
     if new == old {
         return Ok(());
     }
-    replace(&entry, &new)
+    replace(&entry, &new, 0o644)
 }
 
 fn entry_in(folder: &Path) -> PathBuf {
@@ -929,11 +953,14 @@ fn entry_in(folder: &Path) -> PathBuf {
 }
 
 /// The text of an entry that this program made. Links are never its own.
-fn own_entry(entry: &Path) -> io::Result<Option<String>> {
+pub(crate) fn own_entry(entry: &Path) -> io::Result<Option<String>> {
     match entry.symlink_metadata() {
         Ok(found) if found.is_file() => {
             let text = String::from_utf8_lossy(&std::fs::read(entry)?).into_owned();
-            Ok(text.lines().any(|line| line == MANAGED).then_some(text))
+            Ok(text
+                .lines()
+                .any(|line| line.trim_start_matches("# ") == MANAGED)
+                .then_some(text))
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(None),
@@ -941,23 +968,30 @@ fn own_entry(entry: &Path) -> io::Result<Option<String>> {
 }
 
 /// Readers see the old text or the new one, never a part.
-fn replace(entry: &Path, text: &str) -> io::Result<()> {
-    let new = entry.with_extension("new");
+pub(crate) fn replace(entry: &Path, text: &str, mode: u32) -> io::Result<()> {
+    // Nobody else uses this name.
+    let new = entry.with_file_name(format!(".{}.new", product::APP_ID));
     match std::fs::remove_file(&new) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
     let mut file = std::fs::File::create_new(&new)?;
     file.write_all(text.as_bytes())?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
     file.sync_all()?;
     std::fs::rename(new, entry)
 }
 
 fn exec_line() -> io::Result<String> {
+    exec_of(&own_program()?)
+}
+
+/// Where this program will be found again.
+pub(crate) fn own_program() -> io::Result<PathBuf> {
     let own = std::env::current_exe()?;
     let [image, mounted] =
         ["APPIMAGE", "APPDIR"].map(|name| std::env::var_os(name).map(PathBuf::from));
-    exec_of(&lasting(own, image, mounted.as_deref()))
+    Ok(lasting(own, image, mounted.as_deref()))
 }
 
 /// An AppImage runs from a folder that is gone after it ends. Programs started by another
@@ -971,7 +1005,7 @@ fn lasting(own: PathBuf, image: Option<PathBuf>, mounted: Option<&Path>) -> Path
     }
 }
 
-fn exec_of(program: &Path) -> io::Result<String> {
+pub(crate) fn exec_of(program: &Path) -> io::Result<String> {
     let path = program
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))

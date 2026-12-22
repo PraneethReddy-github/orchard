@@ -129,6 +129,7 @@ function DesktopFields(props: {
     ['notifications', state.no_notifications],
     ['shortcuts', state.no_shortcuts],
     ['start_with_session', false],
+    ['file_managers', false],
   ] as const
   return (
     <fieldset className="stacked">
@@ -150,6 +151,9 @@ function DesktopFields(props: {
               <WarningIcon aria-hidden />
               {t(`settings.desktop.${part}.missing`)}
             </p>
+          )}
+          {part === 'file_managers' && settings.file_managers && (
+            <p className="quiet">{t('settings.desktop.file_managers.help')}</p>
           )}
           {part === 'shortcuts' && settings.shortcuts && !isMissing && (
             <p className="quiet">{t('settings.desktop.shortcuts.help')}</p>

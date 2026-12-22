@@ -51,7 +51,13 @@ const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
   clipboard: { history: true, persist: false, days: 7, items: 200 },
-  desktop: { tray: true, notifications: true, shortcuts: false, start_with_session: false },
+  desktop: {
+    tray: true,
+    notifications: true,
+    shortcuts: false,
+    start_with_session: false,
+    file_managers: false,
+  },
   wireless: { on: false, route: { kind: 'tailscale' }, port: 8473, folder: null },
   backups: { keep: null, every_days: null },
 }
