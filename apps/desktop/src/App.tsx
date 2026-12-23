@@ -198,7 +198,15 @@ export function App() {
             }}
           />
         ) : page === 'clipboard' ? (
-          <ClipboardPage state={snapshot.clipboard} settings={settings} onSave={save} />
+          <ClipboardPage
+            state={snapshot.clipboard}
+            settings={settings}
+            phones={
+              snapshot.wireless.state.state === 'on' &&
+              snapshot.wireless.phones.some((phone) => phone.rights.get_clipboard)
+            }
+            onSave={save}
+          />
         ) : page === 'storage' ? (
           <StoragePage
             snapshot={snapshot}

@@ -1587,7 +1587,7 @@ fieldset.stacked {
 
 .entry {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto repeat(3, 2.25rem);
+  grid-template-columns: minmax(0, 1fr) auto auto auto repeat(2, 2.25rem);
   align-items: center;
   gap: 0.25rem;
   border-bottom: 1px solid var(--line);

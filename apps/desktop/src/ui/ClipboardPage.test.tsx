@@ -87,13 +87,15 @@ afterEach(cleanup)
 test('nothing is kept before it is asked for', async () => {
   const save = vi.fn()
   const off = { ...settings, clipboard: { ...settings.clipboard, history: false } }
-  render(<ClipboardPage state={{ ...state, entries: 0 }} settings={off} onSave={save} />)
+  render(
+    <ClipboardPage phones={false} state={{ ...state, entries: 0 }} settings={off} onSave={save} />,
+  )
   await userEvent.click(screen.getByRole('button', { name: 'Keep a history' }))
   expect(save).toHaveBeenCalledWith(settings)
 })
 
 test('an entry is copied by the service where that is possible', async () => {
-  render(<ClipboardPage state={state} settings={settings} onSave={vi.fn()} />)
+  render(<ClipboardPage phones={false} state={state} settings={settings} onSave={vi.fn()} />)
   await userEvent.click(await screen.findByRole('button', { name: 'Copy: a note' }))
   expect(calls.list).toContainEqual({ method: 'copy_clip', params: { id: 7 } })
   expect(await screen.findByRole('status')).toBeTruthy()
@@ -104,7 +106,14 @@ test('without access the window copies text and takes pasted text', async () => 
   const write = vi.spyOn(navigator.clipboard, 'writeText')
   const access = { state: 'unavailable', reason: 'neither WAYLAND_DISPLAY nor DISPLAY' } as const
   calls.clips = [clip, { ...clip, id: 8, kind: 'image', preview: '' }]
-  render(<ClipboardPage state={{ ...state, access }} settings={settings} onSave={vi.fn()} />)
+  render(
+    <ClipboardPage
+      phones={false}
+      state={{ ...state, access }}
+      settings={settings}
+      onSave={vi.fn()}
+    />,
+  )
   expect(screen.getByText(/cannot watch the clipboard on this desktop/)).toBeTruthy()
   expect(screen.queryByText(/WAYLAND_DISPLAY/)).toBeNull()
   await user.click(await screen.findByRole('button', { name: 'Copy: a note' }))
@@ -119,7 +128,7 @@ test('without access the window copies text and takes pasted text', async () => 
 
 test('clearing needs a confirmation that names the number of entries', async () => {
   const counted = { ...state, entries: 5, pinned: 2 }
-  render(<ClipboardPage state={counted} settings={settings} onSave={vi.fn()} />)
+  render(<ClipboardPage phones={false} state={counted} settings={settings} onSave={vi.fn()} />)
   await userEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
   expect(calls.list).not.toContainEqual({ method: 'clear_clips' })
   expect(screen.getByText('This removes 3 entries for good. Pinned entries stay.')).toBeTruthy()
@@ -129,7 +138,7 @@ test('clearing needs a confirmation that names the number of entries', async () 
 
 test('private mode is chosen from a menu that an arrow key alone does not open', async () => {
   const user = userEvent.setup()
-  render(<ClipboardPage state={state} settings={settings} onSave={vi.fn()} />)
+  render(<ClipboardPage phones={false} state={state} settings={settings} onSave={vi.fn()} />)
   const button = screen.getByRole('button', { name: 'Private mode' })
   expect(button.getAttribute('aria-expanded')).toBe('false')
   button.focus()
@@ -151,18 +160,27 @@ test('private mode is chosen from a menu that an arrow key alone does not open',
 
 test('the focus goes to the control that takes the place of the one that was used', async () => {
   const user = userEvent.setup()
-  const { rerender } = render(<ClipboardPage state={state} settings={settings} onSave={vi.fn()} />)
+  const { rerender } = render(
+    <ClipboardPage phones={false} state={state} settings={settings} onSave={vi.fn()} />,
+  )
   await user.click(screen.getByRole('button', { name: 'Private mode' }))
   await user.click(screen.getByRole('menuitem', { name: 'Until I end it' }))
   const private_ = { ...state, private: { until: null }, revision: 2 }
-  rerender(<ClipboardPage state={private_} settings={settings} onSave={vi.fn()} />)
+  rerender(<ClipboardPage phones={false} state={private_} settings={settings} onSave={vi.fn()} />)
   const end = screen.getByRole('button', { name: 'End private mode' })
   await waitFor(() => {
     expect(document.activeElement).toBe(end)
   })
   await user.click(end)
   expect(calls.list).toContainEqual({ method: 'set_private', params: { on: false, minutes: null } })
-  rerender(<ClipboardPage state={{ ...state, revision: 3 }} settings={settings} onSave={vi.fn()} />)
+  rerender(
+    <ClipboardPage
+      phones={false}
+      state={{ ...state, revision: 3 }}
+      settings={settings}
+      onSave={vi.fn()}
+    />,
+  )
   await waitFor(() => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Private mode' }))
   })
@@ -174,6 +192,7 @@ test('after an entry is removed the focus goes to the next, the previous or the 
   calls.clips = [a, b, c]
   const page = (revision: number) => (
     <ClipboardPage
+      phones={false}
       state={{ ...state, entries: 3, revision }}
       settings={settings}
       onSave={vi.fn()}
@@ -207,7 +226,7 @@ test('after an entry is removed the focus goes to the next, the previous or the 
 })
 
 test('typing in the search field asks once it has stopped', async () => {
-  render(<ClipboardPage state={state} settings={settings} onSave={vi.fn()} />)
+  render(<ClipboardPage phones={false} state={state} settings={settings} onSave={vi.fn()} />)
   await userEvent.type(screen.getByRole('searchbox'), 'grü')
   const searches = () => calls.list.flatMap((r) => (r.method === 'clips' ? [r.params.search] : []))
   expect(searches()).toEqual([''])
@@ -219,7 +238,12 @@ test('typing in the search field asks once it has stopped', async () => {
 test('pictures are loaded four at a time', async () => {
   calls.clips = Array.from({ length: 12 }, (_, i) => ({ ...clip, id: i + 1, kind: 'image' }))
   const { container } = render(
-    <ClipboardPage state={{ ...state, entries: 12 }} settings={settings} onSave={vi.fn()} />,
+    <ClipboardPage
+      phones={false}
+      state={{ ...state, entries: 12 }}
+      settings={settings}
+      onSave={vi.fn()}
+    />,
   )
   await waitFor(() => {
     expect(container.querySelectorAll('img')).toHaveLength(12)
@@ -234,7 +258,12 @@ test('pinned entries have a heading, times a full time as title, and errors go a
   ]
   const counted = { ...state, entries: 2, pinned: 1 }
   const page = (revision: number) => (
-    <ClipboardPage state={{ ...counted, revision }} settings={settings} onSave={vi.fn()} />
+    <ClipboardPage
+      phones={false}
+      state={{ ...counted, revision }}
+      settings={settings}
+      onSave={vi.fn()}
+    />
   )
   const { rerender, container } = render(page(1))
   expect(await screen.findByRole('heading', { name: 'Pinned' })).toBeTruthy()
@@ -255,6 +284,21 @@ test('pinned entries have a heading, times a full time as title, and errors go a
 
 test('a history that cannot be saved says so', async () => {
   const failed = { ...state, storage: 'failed' } as const
-  render(<ClipboardPage state={failed} settings={settings} onSave={vi.fn()} />)
+  render(<ClipboardPage phones={false} state={failed} settings={settings} onSave={vi.fn()} />)
   expect(await screen.findByText(/saved history could not be opened/)).toBeTruthy()
+})
+
+test('an entry is offered to a phone only if one may fetch it', async () => {
+  const { rerender } = render(
+    <ClipboardPage phones={false} state={state} settings={settings} onSave={vi.fn()} />,
+  )
+  await screen.findAllByRole('button', { name: 'Remove' })
+  expect(screen.queryByRole('button', { name: 'Let a phone fetch it' })).toBeNull()
+  rerender(<ClipboardPage phones state={state} settings={settings} onSave={vi.fn()} />)
+  const [first] = screen.getAllByRole('button', { name: 'Let a phone fetch it' })
+  await userEvent.click(first as HTMLElement)
+  expect(calls.list.filter((request) => request.method === 'share_clip')).toHaveLength(1)
+  expect(
+    await screen.findByText('A phone can fetch this entry once in the next 10 minutes.'),
+  ).toBeTruthy()
 })

@@ -1,5 +1,6 @@
 import {
   CopyIcon,
+  DeviceMobileIcon,
   EyeSlashIcon,
   FilesIcon,
   LinkIcon,
@@ -51,6 +52,8 @@ type Target = () => HTMLElement | null | undefined
 export function ClipboardPage(props: {
   state: ClipboardState
   settings: Settings | undefined
+  /** Whether a phone may fetch from the clipboard. */
+  phones: boolean
   onSave: (settings: Settings) => void
 }) {
   const { state, settings, onSave } = props
@@ -60,6 +63,7 @@ export function ClipboardPage(props: {
   const [clips, setClips] = useState<Clip[]>()
   const [error, setError] = useState<string>()
   const [copied, setCopied] = useState<number>()
+  const [shared, setShared] = useState(false)
   const confirm = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -143,6 +147,19 @@ export function ClipboardPage(props: {
     } catch (reason) {
       setError(failureText(reason))
     }
+  }
+
+  function share(id: number) {
+    call({ method: 'share_clip', params: { id } }).then(
+      () => {
+        setError(undefined)
+        setShared(true)
+      },
+      (reason: unknown) => {
+        setShared(false)
+        setError(failureText(reason))
+      },
+    )
   }
 
   function remove(clip: Clip) {
@@ -235,6 +252,7 @@ export function ClipboardPage(props: {
             <span>{t('clips.unsaved')}</span>
           </p>
         )}
+        {shared && !error && <p>{t('clips.shared')}</p>}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -277,6 +295,13 @@ export function ClipboardPage(props: {
                       reading={reading}
                       copied={copied === clip.id}
                       onCopy={() => void copy(clip.id)}
+                      onShare={
+                        props.phones && !state.private && clip.kind !== 'files'
+                          ? () => {
+                              share(clip.id)
+                            }
+                          : undefined
+                      }
                       onPin={() => {
                         send({ method: 'pin_clip', params: { id: clip.id, on: !clip.pinned } })
                       }}
@@ -389,6 +414,7 @@ function Entry(props: {
   reading: boolean
   copied: boolean
   onCopy: () => void
+  onShare: (() => void) | undefined
   onPin: () => void
   onRemove: () => void
 }) {
@@ -428,6 +454,13 @@ function Entry(props: {
       {canCopy ? (
         <Action label={t('clips.copy')} onClick={props.onCopy}>
           <CopyIcon aria-hidden size={18} />
+        </Action>
+      ) : (
+        <span />
+      )}
+      {props.onShare ? (
+        <Action label={t('clips.share')} onClick={props.onShare}>
+          <DeviceMobileIcon aria-hidden size={18} />
         </Action>
       ) : (
         <span />

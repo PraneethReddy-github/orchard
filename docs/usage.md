@@ -43,7 +43,8 @@ everywhere.
 
 The clipboard history is off until you switch it on. Private mode stops it for a while. Wayland does
 not tell which program copied something, so single programs cannot be left out. What a program marks
-as secret is never kept.
+as secret is never kept. When a phone is connected and may fetch the clipboard, the phone button of
+an entry lets it fetch that one entry once, within ten minutes.
 
 ## Rules
 

@@ -40,6 +40,8 @@ const en = {
   'clips.copy': 'Copy',
   'clips.copy.name': 'Copy: {name}',
   'clips.copied': 'Copied',
+  'clips.share': 'Let a phone fetch it',
+  'clips.shared': 'A phone can fetch this entry once in the next 10 minutes.',
   'clips.pin': 'Pin',
   'clips.remove': 'Remove',
   'clips.paste': 'Paste text here to keep it',

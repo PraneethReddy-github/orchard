@@ -1048,6 +1048,20 @@ const scenes = {
       [["task", "Water the plants"]],
     );
     await phone("POST", `notes/${notes[0].id}/done`);
+    // One entry of the history, instead of whatever is copied.
+    await app.click("Clipboard");
+    await app.click("Keep a history");
+    await app.sees("Nothing copied yet");
+    await app.request("add_clip", { text: "Gate B14" });
+    await app.sees("Gate B14");
+    await app.run(
+      `document.querySelector('[aria-label="Let a phone fetch it"]').click()`,
+    );
+    await app.sees("A phone can fetch this entry once");
+    await app.shoot("clipboard-shared-1366-light");
+    const shared = await phone("GET", "clipboard?form=json");
+    assert.match(JSON.stringify(shared), /Gate B14/);
+    await app.click("Send & receive");
     await app.sees("on the phone");
     assert.match((await phone("GET", "control")).message, /not allowed/);
     await app.run(`document.querySelector('.phone summary').click()`);
