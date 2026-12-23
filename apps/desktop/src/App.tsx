@@ -250,6 +250,7 @@ export function App() {
         <PairingQuestion
           key={snapshot.wireless.request.request}
           request={snapshot.wireless.request}
+          phones={snapshot.wireless.phones}
         />
       )}
     </>

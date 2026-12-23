@@ -1059,3 +1059,40 @@ print(
     }
     drop((display, listener));
 }
+
+/// A service that greets like one of an older version, and then like one of a newer one.
+#[tokio::test]
+async fn a_service_of_an_older_version_is_asked_to_end() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("socket");
+    let end = orchard_service::client::end_older_version;
+    assert!(!end(&socket).await.unwrap());
+    let serve = |version: &str| {
+        format!(
+            r#"import socket,sys
+s=socket.socket(socket.AF_UNIX); s.bind({:?}); s.listen(); print("up", flush=True)
+c,_=s.accept(); c.recv(999)
+c.sendall(b'{{"type":"ok","id":1,"reply":{{"kind":"hello","data":{{"protocol":1,"version":"{version}"}}}}}}\n')
+c.recv(9); s.accept()"#,
+            socket
+        )
+    };
+    for (version, is_old) in [("0.0.1", true), ("999.0.0", false)] {
+        let _ = std::fs::remove_file(&socket);
+        let script = serve(version);
+        let mut other = tokio::process::Command::new("python3")
+            .args(["-c", &script])
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(other.stdout.take().unwrap());
+        out.read_line(&mut line).await.unwrap();
+        assert_eq!(end(&socket).await.unwrap(), is_old);
+        if is_old {
+            assert!(!other.wait().await.unwrap().success());
+        }
+    }
+}

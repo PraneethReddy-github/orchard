@@ -36,6 +36,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         data: {
           theme: 'light',
           accent_hue: 335,
+          imports: { max_speed: 0 },
           clipboard: { history: false, persist: false, days: 7, items: 200 },
           desktop: {
             tray: true,
@@ -323,6 +324,28 @@ test('an import asks for a folder first and closing the dialog changes nothing',
       method: 'add_archive',
       params: { path: '/media/photos' },
     })
+  })
+})
+
+test('existing files are replaced only after that was confirmed', async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  bridge.first = withLibrary({}, { archives: [archive] })
+  render(<App />)
+  const choice = await screen.findByLabelText('If another file has the name')
+  await userEvent.selectOptions(choice, 'Replace the existing one')
+  await userEvent.click(screen.getByRole('button', { name: 'Import 3 new' }))
+  expect(bridge.calls).not.toContainEqual(expect.objectContaining({ method: 'start_import' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Import and replace' }))
+  expect(bridge.calls).toContainEqual({
+    method: 'start_import',
+    params: {
+      udid: phone.udid,
+      archive: archive.id,
+      selection: { kind: 'new' },
+      on_conflict: 'replace',
+    },
   })
 })
 

@@ -17,8 +17,8 @@ use orchard_core::protocol::{Active, DeviceMedia, ErrorCode, Failure, Imports, S
 use orchard_core::scan::scan;
 use orchard_core::source::{Meta, Source, SourceError};
 use orchard_core::store::{
-    ArchiveRecord, Failed, Item, JobState, JobSummary, Library, Selection, Store, StoreError,
-    WaitFor,
+    ArchiveRecord, Failed, ImportTotals, Item, JobState, JobSummary, Library, ReportItem,
+    Selection, Store, StoreError, WaitFor,
 };
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -142,10 +142,30 @@ struct Speed {
     since: Instant,
     moved: u64,
     told: Option<Instant>,
+    /// For the limit: since when, and how much since then.
+    paced: (Instant, u64),
 }
 
 impl Speed {
     /// Limits updates across files, because thousands of small ones pass per minute.
+    /// Waits as long as it takes to stay below the limit.
+    fn pace(&mut self, bytes: u64, limit: u64, stop: &AtomicBool) {
+        if limit == 0 {
+            return;
+        }
+        self.paced.1 += bytes;
+        let due = Duration::from_secs_f64(self.paced.1 as f64 / limit as f64);
+        // A pause is no reason to be faster afterwards.
+        if self.paced.0.elapsed() > due + Duration::from_secs(1) {
+            self.paced = (Instant::now(), bytes);
+            return;
+        }
+        while self.paced.0.elapsed() < due && !stop.load(Ordering::Relaxed) {
+            let left = due.saturating_sub(self.paced.0.elapsed());
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
     fn is_news(&mut self) -> bool {
         let due = self.told.is_none_or(|at| at.elapsed() >= PROGRESS);
         if due {
@@ -609,6 +629,7 @@ impl Importer {
             since: Instant::now(),
             moved: 0,
             told: None,
+            paced: (Instant::now(), 0),
         };
         let mut reopened_for = None;
         loop {
@@ -672,8 +693,12 @@ impl Importer {
         let job = run.job;
         let request = run.request(item);
         let mut before: Option<u64> = None;
+        let limit = lock(&self.store).settings()?.imports.max_speed;
+        let limit = u64::from(limit) * 1_000_000;
         let copied = copy(source, archive, &request, run.stop, &mut |copied| {
-            speed.moved += copied - before.unwrap_or(copied);
+            let more = copied - before.unwrap_or(copied);
+            speed.moved += more;
+            speed.pace(more, limit, run.stop);
             before = Some(copied);
             if !speed.is_news() {
                 return;
@@ -893,6 +918,38 @@ impl Importer {
         self.publish();
         self.wake_all();
         Ok(())
+    }
+
+    pub fn put_first(&self, job: i64) -> Result<(), Failure> {
+        let running = {
+            let store = lock(&self.store);
+            let jobs = store.jobs().map_err(storage)?;
+            let wanted = jobs
+                .iter()
+                .find(|j| j.id == job && j.state != JobState::Running);
+            let device = wanted.map(|j| j.device.clone());
+            store.put_first(job).map_err(storage)?;
+            jobs.into_iter()
+                .find(|j| Some(&j.device) == device.as_ref() && j.state == JobState::Running)
+        };
+        let is_open = |s| matches!(s, JobState::Paused | JobState::Waiting | JobState::Queued);
+        self.change(job, JobState::Queued, is_open)?;
+        // The other one goes on later from where it is now.
+        if let Some(other) = running {
+            let _ = self.change(other.id, JobState::Queued, |s| s == JobState::Running);
+            if let Some(stop) = lock(&self.live).stops.get(&other.id) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn totals(&self) -> Result<ImportTotals, Failure> {
+        lock(&self.store).import_totals().map_err(storage)
+    }
+
+    pub fn report(&self, job: i64, after: i64) -> Result<Vec<ReportItem>, Failure> {
+        lock(&self.store).import_report(job, after).map_err(storage)
     }
 
     pub fn failures(&self, job: i64) -> Result<Vec<Failed>, Failure> {

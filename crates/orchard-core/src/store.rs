@@ -18,7 +18,8 @@ mod upkeep;
 mod wireless;
 
 pub use imports::{
-    ArchiveRecord, Failed, Item, ItemState, JobState, JobSummary, Library, Selection, WaitFor,
+    ArchiveRecord, Failed, ImportTotals, Item, ItemState, JobState, JobSummary, Library,
+    ReportItem, Selection, WaitFor,
 };
 
 /// Append only. A released migration is never edited.
@@ -32,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_rules.sql"),
     include_str!("../migrations/0008_deliveries.sql"),
     include_str!("../migrations/0009_notes.sql"),
+    include_str!("../migrations/0010_order.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +70,7 @@ pub struct Settings {
     pub desktop: DesktopSettings,
     pub wireless: WirelessSettings,
     pub backups: BackupSettings,
+    pub imports: ImportSettings,
 }
 
 /// Both are off until somebody chooses them: one removes old backups, the other makes new
@@ -80,6 +83,14 @@ pub struct BackupSettings {
     pub keep: Option<u16>,
     /// Days after which a connected device is backed up again.
     pub every_days: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ImportSettings {
+    /// Megabytes per second at most, for each device. Zero means no limit.
+    pub max_speed: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +223,7 @@ impl Default for Settings {
             desktop: DesktopSettings::default(),
             wireless: WirelessSettings::default(),
             backups: BackupSettings::default(),
+            imports: ImportSettings::default(),
         }
     }
 }

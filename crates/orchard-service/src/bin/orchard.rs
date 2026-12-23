@@ -27,13 +27,14 @@ use orchard_core::protocol::{
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::rules::{Run, RunState};
-use orchard_core::store::{JobState, JobSummary, Library, Selection, WaitFor};
+use orchard_core::store::{JobState, JobSummary, Library, ReportItem, Selection, WaitFor};
 use orchard_core::verify::{Depth, Problem, verify};
 use orchard_service::client::{Client, ClientError};
+use orchard_service::desktop::lasting_program;
 use orchard_service::desktop::tell_once;
 use orchard_service::importer::usable_folder;
 use orchard_service::keeper::{CLOCK_SLACK_NS, run_name};
-use orchard_service::units;
+use orchard_service::{units, update};
 use serde::Serialize;
 
 const UNEXPECTED: &str = "the service sent an unexpected reply";
@@ -102,12 +103,31 @@ enum Command {
         /// Leave files alone whose name is taken, instead of adding a number.
         #[arg(long)]
         skip_conflicts: bool,
+        /// Take the place of files whose name is taken. Those are kept in `.orchard/displaced`.
+        #[arg(long, conflicts_with = "skip_conflicts", requires = "yes")]
+        replace_conflicts: bool,
+        /// Confirms that files may be replaced.
+        #[arg(long)]
+        yes: bool,
         /// Return as soon as the import is queued.
         #[arg(long)]
         detach: bool,
     },
     /// List imports, newest first.
     Imports,
+    /// Look for a signed update in a folder. Nothing is fetched from the network.
+    Update {
+        folder: PathBuf,
+        /// Take the place of this AppImage. The old one stays next to it.
+        #[arg(long)]
+        install: bool,
+    },
+    /// Tell what became of every file of an import.
+    Report { import: i64 },
+    /// Tell how much was imported so far.
+    Totals,
+    /// Do this import now. Others of the same device wait.
+    First { import: i64 },
     /// Pause an import until it is resumed.
     Pause { import: i64 },
     /// Continue a paused import, or stop waiting between checks.
@@ -714,10 +734,16 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
     if let Command::Background { switch } = options.command {
         return background(switch, json);
     }
+    if let Command::Update { folder, install } = &options.command {
+        return update(folder, *install, json);
+    }
     let socket = Paths::from_env()?.socket();
     let mut client = Client::connect(&socket).await?;
     match options.command {
-        Command::Verify { .. } | Command::Replica(_) | Command::Background { .. } => {
+        Command::Verify { .. }
+        | Command::Replica(_)
+        | Command::Update { .. }
+        | Command::Background { .. } => {
             unreachable!("handled without the service")
         }
         Command::Scan { device } => {
@@ -736,6 +762,8 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
             folder,
             device,
             skip_conflicts,
+            replace_conflicts,
+            yes: _,
             detach,
         } => {
             let udid = device.find(&mut client).await?;
@@ -766,6 +794,8 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                 selection: Selection::New,
                 on_conflict: if skip_conflicts {
                     OnConflict::Skip
+                } else if replace_conflicts {
+                    OnConflict::Replace
                 } else {
                     OnConflict::KeepBoth
                 },
@@ -999,6 +1029,49 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
                     println!("{}  {}", job.id, job_text(job));
                 }
             }
+        }
+        Command::Report { import } => {
+            let mut items: Vec<ReportItem> = Vec::new();
+            loop {
+                let after = items.last().map_or(0, |item| item.id);
+                let request = Request::ImportReport { job: import, after };
+                match client.call(request).await? {
+                    Reply::ImportReport(more) if more.is_empty() => break,
+                    Reply::ImportReport(more) => items.extend(more),
+                    _ => anyhow::bail!(UNEXPECTED),
+                }
+            }
+            if json {
+                print_json(&items)?;
+            } else {
+                for item in &items {
+                    let state = serde_json::to_value(item.state)?;
+                    let note = item.note.as_deref().unwrap_or_default();
+                    println!(
+                        "{:<16} {}  {}",
+                        state.as_str().unwrap_or_default(),
+                        printable(&item.path),
+                        printable(note)
+                    );
+                }
+            }
+        }
+        Command::Totals => {
+            let Reply::ImportTotals(totals) = client.call(Request::ImportTotals).await? else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                print_json(&totals)?;
+            } else {
+                println!(
+                    "{} imports, {} files written ({} bytes), {} failed",
+                    totals.imports, totals.files, totals.bytes, totals.failed
+                );
+            }
+        }
+        Command::First { import } => {
+            let request = Request::ImportFirst { job: import };
+            control(&mut client, request, json, "This one goes first.").await?;
         }
         Command::Pause { import } => {
             control(
@@ -1584,17 +1657,36 @@ async fn backup_ended(socket: &Path, udid: &str, json: bool) -> anyhow::Result<B
     Ok(state)
 }
 
+fn update(folder: &Path, install: bool, json: bool) -> anyhow::Result<ExitCode> {
+    let found = update::look(folder, update::KEY)?;
+    let mut old = None;
+    if install {
+        // Nothing follows the name of a program that is no AppImage.
+        let (image, part) = lasting_program("orchardd", " --service")?;
+        anyhow::ensure!(!part.is_empty(), update::UpdateError::NoFile);
+        old = Some(update::install(folder, &found, &image)?);
+    }
+    if json {
+        print_json(&serde_json::json!({ "version": found.version, "previous": old }))?;
+    } else if let Some(old) = old {
+        println!(
+            "Version {} is installed. The old one is {}.",
+            found.version,
+            old.display()
+        );
+    } else {
+        println!("Version {} can be installed: add --install.", found.version);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn background(switch: Option<Switch>, json: bool) -> anyhow::Result<ExitCode> {
     let folder = Paths::from_env()?.units;
     match switch {
         Some(Switch::On) => {
-            anyhow::ensure!(
-                !units::is_in_image(&std::env::current_exe()?),
-                "an AppImage has no lasting place for the service; use the switch in the settings"
-            );
-            let program = std::env::current_exe()?.with_file_name("orchardd");
+            let (program, part) = lasting_program("orchardd", " --service")?;
             anyhow::ensure!(program.is_file(), "{} is missing", program.display());
-            units::turn_on(&folder, &program, &units::systemctl)?;
+            units::turn_on(&folder, (&program, part), &units::systemctl)?;
         }
         Some(Switch::Off) => units::turn_off(&folder, &units::systemctl)?,
         None => {}

@@ -83,6 +83,8 @@ pub struct Exchange {
 struct Inner {
     state: WirelessState,
     phones: Vec<(Phone, TokenHash)>,
+    /// Who gets the next key, if it is no new phone.
+    renewing: Option<String>,
     asking: Option<(PhoneRequest, oneshot::Sender<Option<Rights>>)>,
     asked: u32,
     shared: Option<Shared>,
@@ -185,6 +187,7 @@ impl Exchange {
                 state: WirelessState::Off,
                 phones,
                 asking: None,
+                renewing: None,
                 asked: 0,
                 shared: None,
                 records,
@@ -239,10 +242,27 @@ impl Exchange {
         Ok((code, now() + 300_000))
     }
 
-    pub fn answer_phone(&self, request: u32, rights: Option<Rights>) -> Result<(), Failure> {
-        let asking = lock(&self.inner)
-            .asking
-            .take_if(|(asking, _)| asking.request == request);
+    /// `replaces` is a phone that is known already and only gets a new key.
+    pub fn answer_phone(
+        &self,
+        request: u32,
+        rights: Option<Rights>,
+        replaces: Option<String>,
+    ) -> Result<(), Failure> {
+        let asking = {
+            let mut inner = lock(&self.inner);
+            let is_known = |id: &String| inner.phones.iter().any(|(phone, _)| phone.id == *id);
+            if replaces.as_ref().is_some_and(|id| !is_known(id)) {
+                return Err(unknown());
+            }
+            let asking = inner
+                .asking
+                .take_if(|(asking, _)| asking.request == request);
+            if asking.is_some() {
+                inner.renewing = replaces;
+            }
+            asking
+        };
         let answered = asking.is_some_and(|(_, answer)| answer.send(rights).is_ok());
         self.publish();
         if answered {
@@ -983,13 +1003,38 @@ impl Backend for Door {
         };
         let (exchange, token) = (self.0.clone(), token.clone());
         blocking(move || {
+            let mut inner = lock(&exchange.inner);
+            let known = inner.renewing.take();
+            let known = known.and_then(|id| inner.phones.iter().position(|(p, _)| p.id == id));
+            let (phone, device) = match known.map(|at| &inner.phones[at].0) {
+                None => (phone, device),
+                Some(old) => {
+                    let rights = Rights {
+                        without_asking: old.rights.without_asking && phone.rights.send_files,
+                        ..phone.rights
+                    };
+                    let (id, name) = (old.id.clone(), old.name.clone());
+                    let device = Device { id, name, ..device };
+                    let renewed = Phone {
+                        id: device.id.clone(),
+                        name: device.name.clone(),
+                        rights,
+                        ..phone
+                    };
+                    (renewed, device)
+                }
+            };
             lock(&exchange.store)
                 .save_phone(&phone, token.as_bytes())
                 .map_err(|error| failed("the list of phones", &error))?;
             exchange.present.send_modify(|present| {
                 present.insert(phone.id.clone());
             });
-            lock(&exchange.inner).phones.push((phone, token));
+            match known {
+                Some(at) => inner.phones[at] = (phone, token),
+                None => inner.phones.push((phone, token)),
+            }
+            drop(inner);
             exchange.publish();
             Ok(device)
         })

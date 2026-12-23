@@ -28,7 +28,7 @@ fn names() -> [String; 2] {
     ["service", "timer"].map(|kind| format!("{}.{kind}", product::APP_ID))
 }
 
-fn texts(program: &Path) -> io::Result<[String; 2]> {
+fn texts(program: &Path, part: &str) -> io::Result<[String; 2]> {
     let name = product::NAME;
     let exec = quoted(program)?;
     Ok([
@@ -36,7 +36,7 @@ fn texts(program: &Path) -> io::Result<[String; 2]> {
         // session it would find no display and keep a better one from starting. Windows that it
         // opened stay when it ends.
         format!(
-            "# {MANAGED}\n[Unit]\nDescription={name}\nAfter=graphical-session.target\nRequisite=graphical-session.target\nPartOf=graphical-session.target\n\n[Service]\nExecStart={exec}\nRestart=on-failure\nRestartSec=10\nKillMode=process\nRestartPreventExitStatus=1\n\n[Install]\nWantedBy=graphical-session.target\n"
+            "# {MANAGED}\n[Unit]\nDescription={name}\nAfter=graphical-session.target\nRequisite=graphical-session.target\nPartOf=graphical-session.target\n\n[Service]\nExecStart={exec}{part}\nRestart=on-failure\nRestartSec=10\nKillMode=process\nRestartPreventExitStatus=1\n\n[Install]\nWantedBy=graphical-session.target\n"
         ),
         // Rules with a time need the service even if it was ended before.
         format!(
@@ -75,14 +75,14 @@ pub fn are_on(folder: &Path, control: Control) -> io::Result<bool> {
 }
 
 /// The service starts with the next session, and the timer from now on.
-pub fn turn_on(folder: &Path, program: &Path, control: Control) -> io::Result<()> {
+pub fn turn_on(folder: &Path, (program, part): (&Path, &str), control: Control) -> io::Result<()> {
     let entries = names().map(|name| folder.join(name));
     for entry in &entries {
         refuse_other(entry)?;
     }
     let was_on = are_on(folder, control)?;
     std::fs::create_dir_all(folder)?;
-    for (entry, text) in entries.iter().zip(texts(program)?) {
+    for (entry, text) in entries.iter().zip(texts(program, part)?) {
         replace(entry, &text, 0o644)?;
     }
     let [service, timer] = names();
@@ -120,11 +120,6 @@ pub fn turn_off(folder: &Path, control: Control) -> io::Result<()> {
     }
 }
 
-/// Other programs that run as an AppImage hand the same variable on.
-pub fn is_in_image(program: &Path) -> bool {
-    std::env::var_os("APPDIR").is_some_and(|mounted| program.starts_with(mounted))
-}
-
 fn refuse_other(entry: &Path) -> io::Result<()> {
     if own_entry(entry)?.is_none() && entry.symlink_metadata().is_ok() {
         return Err(io::Error::other(format!(
@@ -152,8 +147,8 @@ mod tests {
             Ok(())
         };
         let program = Path::new("/opt/My $tools/100%/\"o\"/orchardd");
-        turn_on(&folder, program, &works).unwrap();
-        turn_on(&folder, program, &works).unwrap();
+        turn_on(&folder, (program, ""), &works).unwrap();
+        turn_on(&folder, (program, ""), &works).unwrap();
         assert!(are_on(&folder, &works).unwrap());
         // Somebody may switch them off without this program.
         let not_enabled = |_: &[&str]| Err(io::Error::other("disabled"));
@@ -162,7 +157,7 @@ mod tests {
             "enable" => Err(io::Error::other("no")),
             _ => Ok(()),
         };
-        assert!(turn_on(&folder, program, &broken).is_err());
+        assert!(turn_on(&folder, (program, ""), &broken).is_err());
         assert!(are_on(&folder, &works).unwrap());
         let [service, timer] = names();
         assert!(asked.borrow().contains(&format!("enable --now {timer}")));
@@ -172,7 +167,7 @@ mod tests {
         turn_off(&folder, &works).unwrap();
         assert!(!are_on(&folder, &works).unwrap());
 
-        assert!(turn_on(&folder, program, &broken).is_err());
+        assert!(turn_on(&folder, (program, ""), &broken).is_err());
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
@@ -182,7 +177,7 @@ mod tests {
         let [_, timer] = names();
         std::fs::write(dir.path().join(&timer), "[Timer]\n").unwrap();
         let never = |_: &[&str]| panic!("nothing of ours is there");
-        assert!(turn_on(dir.path(), Path::new("/o"), &never).is_err());
+        assert!(turn_on(dir.path(), (Path::new("/o"), ""), &never).is_err());
         turn_off(dir.path(), &never).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -24,11 +24,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archive::{
-    Archive, ArchiveError, Evidence, MANIFEST, PARTIALS, PRIVATE, REPLICA_MARKER,
+    Archive, ArchiveError, DISPLACED, Evidence, MANIFEST, PARTIALS, PRIVATE, REPLICA_MARKER,
 };
 use crate::source::is_safe;
 
-const DISPLACED: &str = ".orchard/displaced";
 const BUFFER: usize = 1024 * 1024;
 const SWAP: &str = ".orchard-swap";
 

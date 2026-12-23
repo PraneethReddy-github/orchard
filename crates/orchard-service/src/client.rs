@@ -3,7 +3,9 @@
 use std::io;
 use std::path::Path;
 
+use crate::update::is_newer;
 use futures::{SinkExt, StreamExt};
+use orchard_core::product;
 use orchard_core::protocol::{
     Call, ErrorCode, Failure, MAX_LINE, PROTOCOL, Reply, Request, ServerLine, Snapshot,
 };
@@ -88,6 +90,33 @@ impl Client {
             .ok_or_else(|| ClientError::Lost("the service closed it".into()))??;
         serde_json::from_str(&line).map_err(|e| ClientError::Lost(e.to_string()))
     }
+}
+
+/// Asks a service of an older version to end, which is what remains running after an update.
+/// It saves where it is, and the next one goes on from there.
+pub async fn end_older_version(socket: &Path) -> Result<bool, ClientError> {
+    let Ok(stream) = UnixStream::connect(socket).await else {
+        return Ok(false);
+    };
+    let process = stream.peer_cred().ok().and_then(|peer| peer.pid());
+    let mut client = Client {
+        lines: Framed::new(stream, LinesCodec::new_with_max_length(MAX_LINE)),
+        next_id: 1,
+    };
+    // shortcut: a service that speaks an older protocol stays and is only reported, tell both
+    // directions apart when the protocol changes for the first time.
+    let is_older = match client.call(Request::Hello { protocol: PROTOCOL }).await {
+        Ok(Reply::Hello { version, .. }) => is_newer(product::VERSION, &version),
+        Err(ClientError::Refused(_)) | Ok(_) => false,
+        Err(error) => return Err(error),
+    };
+    let process = process.and_then(rustix::process::Pid::from_raw);
+    if let (true, Some(process)) = (is_older, process) {
+        rustix::process::kill_process(process, rustix::process::Signal::TERM)
+            .map_err(|error| ClientError::Lost(error.to_string()))?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub struct Updates(Client);

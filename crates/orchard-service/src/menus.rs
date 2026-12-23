@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use orchard_core::product;
 
-use crate::desktop::{MANAGED, exec_of, own_entry, own_program, replace};
+use crate::desktop::{MANAGED, exec_of, lasting_program, own_entry, replace};
 
 const TITLE: &str = "Send to iPhone";
 const REMADE: &str = "Changes here are lost when the service starts.";
@@ -22,7 +22,7 @@ fn entries(data: &Path) -> [PathBuf; 2] {
 /// Adds or removes the entries. Files of others stay, and are an error only when adding.
 pub fn show_in_file_managers(data: &Path, on: bool) -> io::Result<()> {
     let added = if on {
-        command().and_then(|command| add(data, &command))
+        command().and_then(|(command, part)| add(data, &command, part))
     } else {
         Ok(())
     };
@@ -37,8 +37,8 @@ pub fn show_in_file_managers(data: &Path, on: bool) -> io::Result<()> {
     added
 }
 
-fn add(data: &Path, command: &Path) -> io::Result<()> {
-    for (entry, text) in entries(data).iter().zip(texts(command)?) {
+fn add(data: &Path, command: &Path, part: &str) -> io::Result<()> {
+    for (entry, text) in entries(data).iter().zip(texts(command, part)?) {
         match own_entry(entry)? {
             Some(old) if old == text => continue,
             None if entry.symlink_metadata().is_ok() => {
@@ -59,17 +59,11 @@ fn add(data: &Path, command: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The command-line program next to this one.
-fn command() -> io::Result<PathBuf> {
-    // shortcut: an AppImage has no lasting path for it, until the package takes the name of a
-    // program as an argument.
-    let own = own_program()?;
-    if own != std::env::current_exe()? {
-        return Err(io::Error::other("the AppImage cannot do this yet"));
-    }
-    let command = own.with_file_name("orchard");
+/// The command-line program next to this one, or inside the same AppImage.
+fn command() -> io::Result<(PathBuf, &'static str)> {
+    let (command, part) = lasting_program(product::SLUG, " --command")?;
     if command.is_file() {
-        Ok(command)
+        Ok((command, part))
     } else {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -78,7 +72,7 @@ fn command() -> io::Result<PathBuf> {
     }
 }
 
-fn texts(command: &Path) -> io::Result<[String; 2]> {
+fn texts(command: &Path, part: &str) -> io::Result<[String; 2]> {
     let exec = exec_of(command)?;
     let path = command.to_string_lossy().replace('\'', r"'\''");
     Ok([
@@ -86,9 +80,11 @@ fn texts(command: &Path) -> io::Result<[String; 2]> {
             "[Desktop Entry]\nType=Service\nMimeType=all/all;\nActions=send\n\
              X-KDE-Priority=TopLevel\n{MANAGED}\n# {REMADE}\n\n\
              [Desktop Action send]\nName={TITLE}\nIcon=smartphone\n\
-             {exec} send --notify -- %F\n"
+             {exec}{part} send --notify -- %F\n"
         ),
-        format!("#!/bin/sh\n# {MANAGED}\n# {REMADE}\nexec '{path}' send --notify -- \"$@\"\n"),
+        format!(
+            "#!/bin/sh\n# {MANAGED}\n# {REMADE}\nexec '{path}'{part} send --notify -- \"$@\"\n"
+        ),
     ])
 }
 
@@ -105,7 +101,7 @@ mod tests {
         let program = dir.path().join("it's 100% $HOME");
         std::fs::write(&program, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let [menu, script] = texts(&program).unwrap();
+        let [menu, script] = texts(&program, "").unwrap();
         let entry = dir.path().join("script");
         std::fs::write(&entry, script).unwrap();
         let run = Command::new("sh")
@@ -125,13 +121,13 @@ mod tests {
     fn both_entries_come_and_go_together() {
         let dir = tempfile::tempdir().unwrap();
         let both = entries(dir.path());
-        add(dir.path(), Path::new("/opt/orchard")).unwrap();
+        add(dir.path(), Path::new("/opt/orchard"), "").unwrap();
         for entry in &both {
             let mode = entry.metadata().unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
         }
         // The program moved.
-        add(dir.path(), Path::new("/usr/bin/orchard")).unwrap();
+        add(dir.path(), Path::new("/usr/bin/orchard"), "").unwrap();
         for entry in &both {
             let text = std::fs::read_to_string(entry).unwrap();
             assert!(text.contains("/usr/bin/orchard") && !text.contains("/opt"));
@@ -147,7 +143,7 @@ mod tests {
     fn a_folder_that_cannot_be_written_leaves_no_half() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("nautilus"), "a file").unwrap();
-        assert!(add(dir.path(), Path::new("/opt/orchard")).is_err());
+        assert!(add(dir.path(), Path::new("/opt/orchard"), "").is_err());
         assert!(show_in_file_managers(dir.path(), true).is_err());
         assert!(!entries(dir.path())[0].exists());
     }

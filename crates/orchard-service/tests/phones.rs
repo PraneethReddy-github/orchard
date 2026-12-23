@@ -158,7 +158,7 @@ impl Desk {
         assert_eq!(request.name, "Mara’s iPhone");
         assert!(request.from == "127.0.0.1" || request.from == "::1");
         self.exchange
-            .answer_phone(request.request, Some(rights))
+            .answer_phone(request.request, Some(rights), None)
             .unwrap();
         let answer = asking.await.unwrap().text().await.unwrap();
         let answer: Value = serde_json::from_str(&answer).unwrap();
@@ -307,11 +307,11 @@ async fn a_phone_is_paired_only_with_an_answer_and_removed_at_once() {
     let asking = tokio::spawn(phone.request(Method::POST, "pair", Some(body)));
     let shown = desk.until(|w| w.request.is_some()).await;
     let request = shown.request.unwrap().request;
-    desk.exchange.answer_phone(request, None).unwrap();
+    desk.exchange.answer_phone(request, None, None).unwrap();
     assert_eq!(asking.await.unwrap().status(), 403);
     assert!(
         desk.exchange
-            .answer_phone(request, Some(EVERYTHING))
+            .answer_phone(request, Some(EVERYTHING), None)
             .is_err()
     );
 
@@ -955,4 +955,35 @@ async fn control_is_given_for_a_while_and_only_here() {
     exchange.allow_control(&id, Grant::Actions, None).unwrap();
     let play = json!({ "action": "play", "ticket": given["ticket"] });
     assert_eq!(phone.json(Method::POST, "control", Some(play)).await.0, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_phone_gets_a_new_key_and_the_old_one_ends() {
+    let mut desk = Desk::new();
+    let mut phone = desk.open().await;
+    let id = desk.pair(&mut phone, EVERYTHING).await;
+    let old = phone.token.clone();
+    let (code, _) = desk.exchange.pairing_code().unwrap();
+    let body = json!({ "code": code, "name": "Another name" });
+    let asking = tokio::spawn(phone.request(Method::POST, "pair", Some(body)));
+    let shown = desk.until(|w| w.request.is_some()).await;
+    let request = shown.request.unwrap().request;
+    let nobody = Some("nobody".to_owned());
+    let refused = desk
+        .exchange
+        .answer_phone(request, Some(EVERYTHING), nobody);
+    assert!(refused.is_err());
+    desk.exchange
+        .answer_phone(request, Some(EVERYTHING), Some(id.clone()))
+        .unwrap();
+    let answer = asking.await.unwrap().text().await.unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["device"], id.as_str());
+    assert_eq!(phone.json(Method::GET, "hello", None).await.0, 401);
+    phone.token = answer["token"].as_str().unwrap().into();
+    assert_ne!(phone.token, old);
+    assert_eq!(phone.json(Method::GET, "hello", None).await.0, 200);
+    let stored = desk.store.lock().unwrap().phones().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].0.name, "Mara’s iPhone");
 }

@@ -105,6 +105,17 @@ export function SettingsPage(props: {
               onSave({ ...settings, desktop })
             }}
           />
+          <fieldset className="stacked">
+            <legend>{t('settings.imports')}</legend>
+            <NumberField
+              label={t('settings.imports.speed')}
+              range={[0, 10000]}
+              value={settings.imports.max_speed}
+              onSave={(max_speed) => {
+                onSave({ ...settings, imports: { max_speed } })
+              }}
+            />
+          </fieldset>
           <ClipboardFields
             clipboard={settings.clipboard}
             state={props.clipboard}

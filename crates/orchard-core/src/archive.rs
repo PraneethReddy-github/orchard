@@ -21,6 +21,8 @@ pub(crate) const REPLICA_MARKER: &str = ".orchard/replica.json";
 /// One record per line. Later records about the same path replace earlier ones.
 pub(crate) const MANIFEST: &str = ".orchard/manifest.jsonl";
 pub(crate) const PARTIALS: &str = ".orchard/partial";
+/// Files that others took the place of.
+pub(crate) const DISPLACED: &str = ".orchard/displaced";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
@@ -217,6 +219,25 @@ impl Archive {
     /// than replacing anything, also on file systems that ignore case.
     pub(crate) fn publish(&self, partial: &str, target: &str) -> io::Result<()> {
         publish_in(&self.root, partial, target)
+    }
+
+    /// Moves a file to where it can be found again. Returns `false` for anything else.
+    pub(crate) fn set_aside(&self, path: &str) -> io::Result<bool> {
+        if !self.root.symlink_metadata(path)?.is_file() {
+            return Ok(false);
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let run = now.map_or(0, |since| since.as_nanos());
+        publish_in(
+            &self.root,
+            path,
+            &format!("{DISPLACED}/import-{run}/{path}"),
+        )?;
+        // Where a move is made of a second name, the first one is still there.
+        match self.root.remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(true),
+        }
     }
 
     /// Opens a partial file for writing, and creates it if needed.

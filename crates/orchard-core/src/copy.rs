@@ -24,6 +24,8 @@ pub enum OnConflict {
     Skip,
     /// Imports under a numbered name next to the existing file.
     KeepBoth,
+    /// Takes its place. The existing file moves to Orchard's own folder in the archive.
+    Replace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,8 +221,17 @@ fn place(
         if hash_existing(archive, &name, job.meta.size, stop)?.as_deref() == Some(sha256) {
             return Ok((name, Outcome::AlreadyPresent));
         }
-        if job.on_conflict == OnConflict::Skip {
-            return Ok((name, Outcome::Skipped));
+        match job.on_conflict {
+            OnConflict::Skip => return Ok((name, Outcome::Skipped)),
+            // Only a file, and only once: what comes right after that is somebody else's.
+            OnConflict::Replace if number == 2 && archive.set_aside(&name)? => {
+                match archive.publish(partial, &name) {
+                    Ok(()) => return Ok((name, Outcome::Imported)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            _ => {}
         }
         name = numbered(job.target, number);
     }
@@ -565,6 +576,33 @@ mod tests {
             Err(CopyError::SourceChanged)
         ));
         assert!(visible(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_replaced_file_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive(dir.path());
+        let mut phone = phone(3000);
+        std::fs::create_dir_all(dir.path().join("DCIM/100APPLE")).unwrap();
+        std::fs::write(dir.path().join(PATH), "older").unwrap();
+        let done = run(&mut phone, &archive, OnConflict::Replace).unwrap();
+        assert_eq!(
+            (done.path.as_str(), done.outcome),
+            (PATH, Outcome::Imported)
+        );
+        assert_eq!(visible(dir.path()).len(), 1);
+        let aside = std::fs::read_dir(dir.path().join(".orchard/displaced"));
+        let aside = aside.unwrap().next().unwrap().unwrap().path().join(PATH);
+        assert_eq!(std::fs::read(aside).unwrap(), b"older");
+        // The same contents again replace nothing.
+        let again = run(&mut phone, &archive, OnConflict::Replace).unwrap();
+        assert_eq!(again.outcome, Outcome::AlreadyPresent);
+        // A folder is never moved away.
+        std::fs::remove_file(dir.path().join(PATH)).unwrap();
+        std::fs::create_dir(dir.path().join(PATH)).unwrap();
+        let beside = run(&mut phone, &archive, OnConflict::Replace).unwrap();
+        assert_eq!(beside.path, "DCIM/100APPLE/IMG_0001 (2).HEIC");
+        assert_eq!(leftovers(dir.path()), 0);
     }
 
     #[test]

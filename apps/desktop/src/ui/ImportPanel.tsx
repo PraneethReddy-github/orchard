@@ -4,8 +4,9 @@ import {
   FolderOpenIcon,
   WarningIcon,
 } from '@phosphor-icons/react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Library } from '../bindings/Library'
+import type { OnConflict } from '../bindings/OnConflict'
 import type { Request } from '../bindings/Request'
 import type { Snapshot } from '../bindings/Snapshot'
 import { bytes, count, span } from '../format'
@@ -24,6 +25,8 @@ export function ImportPanel(props: {
   const automatic = snapshot.remembered.find((d) => d.udid === udid)?.import_on_connect
   const media = imports.media[udid]
   const archive = imports.archives[0]
+  const [conflict, setConflict] = useState<OnConflict>('keep_both')
+  const confirm = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const pending = imports.jobs.some(
@@ -48,6 +51,12 @@ export function ImportPanel(props: {
   }
 
   const send = (request: Request) => void attempt(() => call(request))
+  const start = (to: string) => {
+    send({
+      method: 'start_import',
+      params: { udid, archive: to, selection: { kind: 'new' }, on_conflict: conflict },
+    })
+  }
   const library = media?.library
   const reading = typeof media?.scanning === 'number'
 
@@ -103,6 +112,40 @@ export function ImportPanel(props: {
         </label>
       )}
 
+      {archive && library && library.new_files > 0 && !pending && (
+        <>
+          <label>
+            {t('import.taken')}{' '}
+            <select
+              value={conflict}
+              onChange={(event) => {
+                setConflict(event.target.value as OnConflict)
+              }}
+            >
+              {(['keep_both', 'skip', 'replace'] as const).map((way) => (
+                <option key={way} value={way}>
+                  {t(`import.taken.${way}`)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <dialog ref={confirm} aria-labelledby="replace-title">
+            <h2 id="replace-title">{t('import.replace.title')}</h2>
+            <p>{t('import.replace.help')}</p>
+            <form method="dialog" className="actions">
+              <button>{t('action.cancel')}</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  start(archive.id)
+                }}
+              >
+                {t('import.replace.yes')}
+              </button>
+            </form>
+          </dialog>
+        </>
+      )}
       {pending && <p className="quiet">{t('import.pending')}</p>}
       <div className="actions start">
         {archive && library && library.new_files > 0 && !pending && (
@@ -110,15 +153,8 @@ export function ImportPanel(props: {
             className="primary"
             disabled={busy}
             onClick={() => {
-              send({
-                method: 'start_import',
-                params: {
-                  udid,
-                  archive: archive.id,
-                  selection: { kind: 'new' },
-                  on_conflict: 'keep_both',
-                },
-              })
+              if (conflict === 'replace') confirm.current?.showModal()
+              else start(archive.id)
             }}
           >
             {t('import.start', { count: count(library.new_assets) })}

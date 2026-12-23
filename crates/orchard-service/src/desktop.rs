@@ -1106,23 +1106,41 @@ pub(crate) fn replace(entry: &Path, text: &str, mode: u32) -> io::Result<()> {
 }
 
 fn exec_line() -> io::Result<String> {
-    exec_of(&own_program()?)
+    let (program, part) = lasting_program("orchardd", " --service")?;
+    Ok(exec_of(&program)? + part)
 }
 
-/// Where this program will be found again.
-pub(crate) fn own_program() -> io::Result<PathBuf> {
+/// Where a program of Orchard will be found again, and what follows it. An AppImage is one
+/// file for all of them, and `part` tells which one is meant.
+pub fn lasting_program(name: &str, part: &'static str) -> io::Result<(PathBuf, &'static str)> {
+    if Path::new("/.flatpak-info").exists() {
+        return Err(io::Error::other(
+            "a Flatpak may not do this; the settings of the desktop can start it with the session",
+        ));
+    }
     let own = std::env::current_exe()?;
+    let found = own_program(own.clone());
+    if found != own {
+        return Ok((found, part));
+    }
+    // The system adds this once an update has replaced the running program.
+    let own = own
+        .to_string_lossy()
+        .trim_end_matches(" (deleted)")
+        .to_owned();
+    Ok((Path::new(&own).with_file_name(name), ""))
+}
+
+fn own_program(own: PathBuf) -> PathBuf {
     let [image, mounted] =
         ["APPIMAGE", "APPDIR"].map(|name| std::env::var_os(name).map(PathBuf::from));
-    Ok(lasting(own, image, mounted.as_deref()))
+    lasting(own, image, mounted.as_deref())
 }
 
 /// An AppImage runs from a folder that is gone after it ends. Programs started by another
 /// AppImage inherit its variables, so they count only if this program is inside.
 fn lasting(own: PathBuf, image: Option<PathBuf>, mounted: Option<&Path>) -> PathBuf {
     match (image, mounted) {
-        // shortcut: this also opens the window, until the package takes an argument that
-        // starts the service alone.
         (Some(image), Some(mounted)) if own.starts_with(mounted) => image,
         _ => own,
     }

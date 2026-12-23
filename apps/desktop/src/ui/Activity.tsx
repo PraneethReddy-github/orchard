@@ -1,8 +1,9 @@
 import { BellIcon, CheckCircleIcon, MinusCircleIcon, WarningIcon } from '@phosphor-icons/react'
 import { useId, useRef, useState } from 'react'
+import type { ImportTotals } from '../bindings/ImportTotals'
 import type { Request } from '../bindings/Request'
 import type { Snapshot } from '../bindings/Snapshot'
-import { count, moment } from '../format'
+import { bytes, count, moment } from '../format'
 import { t, type MessageKey } from '../messages'
 import { call, failureText } from '../service'
 import { Problem } from './Problem'
@@ -153,6 +154,8 @@ export function Activity(props: {
   const archive = snapshot.imports.archives[0]
   const devices = snapshot.connected.filter((d) => d.trust === 'trusted')
 
+  const [totals, setTotals] = useState<ImportTotals>()
+
   function keep(next: Kept) {
     setKept(next)
     try {
@@ -190,6 +193,13 @@ export function Activity(props: {
         onClick={() => {
           setSaid(undefined)
           setError(undefined)
+          call({ method: 'import_totals' }).then(
+            (reply) => {
+              if (reply.kind === 'import_totals') setTotals(reply.data)
+            },
+            // The list is still useful without the sum.
+            () => undefined,
+          )
           keep({ ...kept, seen: problems })
           dialog.current?.showModal()
         }}
@@ -272,6 +282,11 @@ export function Activity(props: {
             </li>
           ))}
         </ul>
+        {totals && (
+          <p className="quiet">
+            {t('activity.totals', { count: count(totals.files), size: bytes(totals.bytes) })}
+          </p>
+        )}
         <details>
           <summary>{t('activity.show')}</summary>
           {KINDS.map((kind) => (

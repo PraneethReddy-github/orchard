@@ -50,6 +50,7 @@ const clip: Clip = {
 const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
+  imports: { max_speed: 0 },
   clipboard: { history: true, persist: false, days: 7, items: 200 },
   desktop: {
     tray: true,

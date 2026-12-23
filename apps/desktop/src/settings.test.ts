@@ -5,6 +5,7 @@ import { rebased } from './settings'
 const seen: Settings = {
   theme: 'light',
   accent_hue: 335,
+  imports: { max_speed: 0 },
   clipboard: { history: false, persist: false, days: 7, items: 200 },
   desktop: {
     tray: true,

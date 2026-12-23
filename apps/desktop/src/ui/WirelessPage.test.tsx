@@ -57,6 +57,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
+  imports: { max_speed: 0 },
   clipboard: { history: false, persist: false, days: 7, items: 200 },
   desktop: {
     tray: true,
@@ -213,15 +214,20 @@ test('an offer is answered, and files go to the phone under the pointer', async 
 })
 
 test('a phone gets only what the person leaves switched on', async () => {
-  render(<PairingQuestion request={{ request: 3, name: 'Stranger', from: '100.64.0.7' }} />)
+  const less = { ...rights, get_files: false }
+  const request = { request: 3, name: 'Stranger', from: '100.64.0.7' }
+  render(<PairingQuestion request={request} phones={[phone]} />)
   const dialog = screen.getByRole('dialog', { name: 'Allow “Stranger”?' })
   expect(within(dialog).getByText(/100\.64\.0\.7/)).toBeTruthy()
   await userEvent.click(within(dialog).getByLabelText('Fetch files that were sent to it'))
   await userEvent.click(within(dialog).getByRole('button', { name: 'Allow' }))
+  await userEvent.selectOptions(within(dialog).getByLabelText('This is'), phone.name)
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Allow' }))
   await userEvent.click(within(dialog).getByRole('button', { name: 'Refuse' }))
   expect(calls.list).toEqual([
-    { method: 'answer_phone', params: { request: 3, rights: { ...rights, get_files: false } } },
-    { method: 'answer_phone', params: { request: 3, rights: null } },
+    { method: 'answer_phone', params: { request: 3, rights: less, replaces: null } },
+    { method: 'answer_phone', params: { request: 3, rights: less, replaces: phone.id } },
+    { method: 'answer_phone', params: { request: 3, rights: null, replaces: phone.id } },
   ])
 })
 

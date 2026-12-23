@@ -11,7 +11,7 @@ impl Store {
     pub fn save_phone(&self, phone: &Phone, token: &[u8; 32]) -> Result<(), StoreError> {
         self.db.execute(
             "INSERT INTO phone (id, token, record) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET record = excluded.record",
+             ON CONFLICT (id) DO UPDATE SET record = excluded.record, token = excluded.token",
             params![phone.id, token, serde_json::to_string(phone)?],
         )?;
         Ok(())

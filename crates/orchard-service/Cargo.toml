@@ -28,6 +28,7 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.12"
+hex = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -43,6 +44,7 @@ tokio.workspace = true
 tokio-util = { version = "0.7", features = ["codec"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ring = "0.17"
 rustix = { version = "1", features = ["fs", "process", "termios"] }
 pbkdf2 = "0.12"
 sha2 = "0.10"

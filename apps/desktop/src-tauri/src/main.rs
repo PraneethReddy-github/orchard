@@ -14,7 +14,7 @@ use orchard_core::media::{Format, format, starts_like_media};
 use orchard_core::paths::Paths;
 use orchard_core::protocol::{ErrorCode, Failure, PictureSize, Reply, Request, Snapshot};
 use orchard_core::source::is_safe;
-use orchard_service::client::{Client, ClientError};
+use orchard_service::client::{Client, ClientError, end_older_version};
 use serde::Serialize;
 use tauri::http::{Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -280,6 +280,9 @@ async fn follow(app: AppHandle, paths: Paths) {
 }
 
 async fn watch(app: &AppHandle, paths: &Paths) -> Result<std::convert::Infallible, ClientError> {
+    if end_older_version(&paths.socket()).await? {
+        return Err(ClientError::NotRunning);
+    }
     let mut updates = Client::connect(&paths.socket()).await?.subscribe().await?;
     loop {
         let snapshot = updates.next().await?;
@@ -335,7 +338,27 @@ fn ensure_started(started: &mut Option<Started>, paths: &Paths) -> std::io::Resu
     Ok(())
 }
 
+/// An AppImage is one file for three programs, so an argument tells which one is meant.
+fn run_part() {
+    let mut arguments = std::env::args_os().skip(1);
+    let program = match arguments.next().as_ref().and_then(|first| first.to_str()) {
+        Some("--service") => "orchardd",
+        Some("--command") => "orchard",
+        _ => return,
+    };
+    let own = std::env::current_exe();
+    let error = match own {
+        Ok(own) => Command::new(own.with_file_name(program))
+            .args(arguments)
+            .exec(),
+        Err(error) => error,
+    };
+    eprintln!("orchard: {program} could not be started: {error}");
+    std::process::exit(1);
+}
+
 fn main() {
+    run_part();
     let paths = Paths::from_env().unwrap_or_else(|error| {
         eprintln!("orchard: {error}");
         std::process::exit(1);

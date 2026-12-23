@@ -31,4 +31,5 @@ pub mod server;
 pub mod simulation;
 pub mod space;
 pub mod units;
+pub mod update;
 pub mod wireless;

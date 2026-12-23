@@ -1575,3 +1575,58 @@ async fn damage_ends_a_rule_before_the_second_copy() {
     assert_eq!((run.state, run.steps.len()), (RunState::Failed, 0));
     assert!(run.problem.unwrap().contains("missing or damaged"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_stays_below_the_limit_and_reports_every_file() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 0).await;
+    let Reply::Settings(mut settings) = service.call(Request::Settings).await.unwrap() else {
+        panic!("wrong reply");
+    };
+    settings.imports.max_speed = 1;
+    let request = Request::SaveSettings { settings };
+    service.call(request).await.unwrap();
+    let began = std::time::Instant::now();
+    let id = service.import(&archive).await.unwrap();
+    let ended = until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let bytes = job(&ended, id).bytes;
+    // The first piece of every file is there before anything can wait.
+    let least = bytes.saturating_sub(1_000_000) as f64 / 1_000_000.0;
+    assert!(began.elapsed().as_secs_f64() >= least, "{bytes} bytes");
+    let request = Request::ImportReport { job: id, after: 0 };
+    let Reply::ImportReport(items) = service.call(request).await.unwrap() else {
+        panic!("wrong reply");
+    };
+    assert_eq!(items.len() as u64, job(&ended, id).files);
+    assert!(items.iter().all(|item| item.sha256.is_some()));
+    let Reply::ImportTotals(totals) = service.call(Request::ImportTotals).await.unwrap() else {
+        panic!("wrong reply");
+    };
+    assert_eq!((totals.files, totals.bytes), (items.len() as u64, bytes));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_that_was_put_first_overtakes_the_one_that_runs() {
+    let files = Files::new();
+    let (service, mut updates, archive) = ready(&files, 40).await;
+    let mut ids = Vec::new();
+    for asset in ["DCIM/100APPLE/IMG_0002", "DCIM/100APPLE/IMG_0001"] {
+        let request = Request::StartImport {
+            udid: PHONE.into(),
+            archive: archive.id.clone(),
+            selection: Selection::Assets(vec![asset.into()]),
+            on_conflict: OnConflict::KeepBoth,
+        };
+        match service.call(request).await.unwrap() {
+            Reply::Import(Started::Queued { job }) => ids.push(job),
+            other => panic!("wrong reply: {other:?}"),
+        }
+    }
+    half_way(&mut updates).await;
+    let request = Request::ImportFirst { job: ids[1] };
+    service.call(request).await.unwrap();
+    let now = until(&mut updates, |s| state(s, ids[1]) == Some(JobState::Done)).await;
+    assert_ne!(state(&now, ids[0]), Some(JobState::Done));
+    until(&mut updates, |s| state(s, ids[0]) == Some(JobState::Done)).await;
+    files.assert_arrived();
+}

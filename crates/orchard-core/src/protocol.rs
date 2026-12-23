@@ -23,6 +23,7 @@ use crate::rules::{Rule, RulesState};
 use crate::store::{
     ArchiveRecord, Failed, JobSummary, Library, RememberedDevice, Selection, Settings,
 };
+use crate::store::{ImportTotals, ReportItem};
 use crate::usage::{LastScan, Space, Usage};
 
 pub const PROTOCOL: u32 = 1;
@@ -177,6 +178,15 @@ pub enum Request {
     RetryFailed {
         job: i64,
     },
+    /// Goes on with this one now. Others of the device wait.
+    ImportFirst {
+        job: i64,
+    },
+    ImportTotals,
+    ImportReport {
+        job: i64,
+        after: i64,
+    },
     Failures {
         job: i64,
     },
@@ -297,6 +307,8 @@ pub enum Request {
     AnswerPhone {
         request: u32,
         rights: Option<Rights>,
+        /// The phone that gets a new key this way. Its old one ends.
+        replaces: Option<String>,
     },
     ChangePhone {
         id: String,
@@ -670,6 +682,8 @@ pub enum Reply {
     Trust(Trust),
     Archive(ArchiveRecord),
     Import(Started),
+    ImportTotals(ImportTotals),
+    ImportReport(Vec<ReportItem>),
     Failures(Vec<Failed>),
     Diagnosis(Vec<Check>),
     BackupDifference(BackupDifference),

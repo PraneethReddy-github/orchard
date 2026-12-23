@@ -596,7 +596,9 @@ function PhoneCard(props: {
 }
 
 /** Shown on every page, because the phone waits only for a short time. */
-export function PairingQuestion({ request }: { request: PhoneRequest }) {
+export function PairingQuestion(props: { request: PhoneRequest; phones: Phone[] }) {
+  const { request, phones } = props
+  const [replaces, setReplaces] = useState<string | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const [rights, setRights] = useState(usual)
   const [error, setError] = useState<string>()
@@ -609,7 +611,7 @@ export function PairingQuestion({ request }: { request: PhoneRequest }) {
     try {
       await call({
         method: 'answer_phone',
-        params: { request: request.request, rights: granted },
+        params: { request: request.request, rights: granted, replaces },
       })
     } catch (reason) {
       setError(failureText(reason))
@@ -627,6 +629,24 @@ export function PairingQuestion({ request }: { request: PhoneRequest }) {
     >
       <h2 id="pairing">{t('pairing.question', { name: request.name })}</h2>
       <p>{t('pairing.help', { from: request.from })}</p>
+      {phones.length > 0 && (
+        <label>
+          {t('pairing.replaces')}{' '}
+          <select
+            value={replaces ?? ''}
+            onChange={(event) => {
+              setReplaces(event.target.value || null)
+            }}
+          >
+            <option value="">{t('pairing.replaces.none')}</option>
+            {phones.map((phone) => (
+              <option key={phone.id} value={phone.id}>
+                {phone.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <RightsFields rights={rights} offered={basics} onChange={setRights} />
       {error && (
         <p role="alert" className="error">

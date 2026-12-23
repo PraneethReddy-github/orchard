@@ -19,6 +19,7 @@ const lock: Lock = {
 const settings: Settings = {
   theme: 'light',
   accent_hue: 335,
+  imports: { max_speed: 0 },
   clipboard: { history: true, persist: true, days: 7, items: 200 },
   desktop: {
     tray: true,

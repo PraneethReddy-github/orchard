@@ -78,6 +78,33 @@ pub struct Item {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ImportTotals {
+    pub imports: u64,
+    /// Files that were written, without those that were there already.
+    pub files: u64,
+    pub bytes: u64,
+    pub failed: u64,
+}
+
+/// What became of one file of an import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ReportItem {
+    pub id: i64,
+    pub source: String,
+    /// In the archive.
+    pub path: String,
+    pub size: u64,
+    pub modified_ns: i64,
+    pub state: ItemState,
+    pub note: Option<String>,
+    /// Read back from the drive. Missing if another file has that place now.
+    pub sha256: Option<String>,
+    pub verified: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct JobSummary {
     pub id: i64,
     pub device: String,
@@ -453,7 +480,7 @@ impl Store {
     /// that they never hold up the others.
     pub fn due_jobs(&self, device: &str) -> Result<Vec<JobSummary>, StoreError> {
         self.select_jobs(
-            "WHERE device = ?1 AND state IN ('queued', 'waiting') ORDER BY state = 'waiting', id",
+            "WHERE device = ?1 AND state IN ('queued', 'waiting') ORDER BY state = 'waiting', priority DESC, id",
             [device],
         )
     }
@@ -524,6 +551,11 @@ impl Store {
             params![item.id, text(&state)?, copied.path],
         )?;
         if state != ItemState::Skipped {
+            // Whatever was known to be there before is not there any more.
+            tx.execute(
+                "DELETE FROM archived_file WHERE archive = ?1 AND path = ?2 AND sha256 != ?3",
+                params![archive, copied.path, copied.sha256],
+            )?;
             tx.execute(
                 "INSERT INTO archived_file
                    (archive, device, source_path, size, modified_ns, path, sha256, verified)
@@ -559,6 +591,64 @@ impl Store {
             params![item, text(&state)?, reason],
         )?;
         Ok(())
+    }
+
+    /// The next import of this device, after the one that runs.
+    pub fn put_first(&self, job: i64) -> Result<(), StoreError> {
+        self.db.execute(
+            "UPDATE job SET priority = (
+               SELECT max(o.priority) + 1 FROM job o WHERE o.device = job.device
+             ) WHERE id = ?1",
+            [job],
+        )?;
+        Ok(())
+    }
+
+    pub fn import_totals(&self) -> Result<ImportTotals, StoreError> {
+        Ok(self.db.query_row(
+            "SELECT (SELECT count(*) FROM job), count(*), coalesce(sum(size), 0),
+                    (SELECT coalesce(sum(failed), 0) FROM job)
+             FROM job_item WHERE state = 'imported'",
+            [],
+            |r| {
+                Ok(ImportTotals {
+                    imports: unsigned(r, 0)?,
+                    files: unsigned(r, 1)?,
+                    bytes: unsigned(r, 2)?,
+                    failed: unsigned(r, 3)?,
+                })
+            },
+        )?)
+    }
+
+    /// Every file of an import in parts of up to 1000. `after` is the last one of the part before.
+    pub fn import_report(&self, job: i64, after: i64) -> Result<Vec<ReportItem>, StoreError> {
+        let mut query = self.db.prepare(
+            "SELECT i.id, i.source_path, i.target, i.size, i.modified_ns, i.state, i.note,
+                    a.sha256, a.verified
+             FROM job_item i JOIN job j ON j.id = i.job
+             LEFT JOIN archived_file a
+               ON i.state IN ('imported', 'already_present')
+              AND a.archive = j.archive AND a.device = j.device AND a.source_path = i.source_path
+              AND a.size = i.size AND a.modified_ns = i.modified_ns AND a.path = i.target
+             WHERE i.job = ?1 AND i.id > ?2 ORDER BY i.id LIMIT 1000",
+        )?;
+        let mut rows = query.query([job, after])?;
+        let mut items = Vec::new();
+        while let Some(r) = rows.next()? {
+            items.push(ReportItem {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                path: r.get(2)?,
+                size: unsigned(r, 3)?,
+                modified_ns: r.get(4)?,
+                state: parse(&r.get::<_, String>(5)?)?,
+                note: r.get(6)?,
+                sha256: r.get(7)?,
+                verified: r.get(8)?,
+            });
+        }
+        Ok(items)
     }
 
     /// The first 200. The job itself has the full count.

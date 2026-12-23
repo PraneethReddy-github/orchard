@@ -17,6 +17,7 @@ export function TransferStrip({ snapshot }: { snapshot: Snapshot }) {
   const [failed, setFailed] = useState<Failed[]>([])
   const list = useRef<HTMLDialogElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
+  const queue = useRef<HTMLDialogElement>(null)
 
   const pending = jobs.filter((j) => open.includes(j.state))
   const job =
@@ -93,6 +94,9 @@ export function TransferStrip({ snapshot }: { snapshot: Snapshot }) {
             {job.state === 'paused' ? t('strip.resume') : t('strip.check')}
           </button>
         )}
+        {pending.length > 1 && (
+          <button onClick={() => queue.current?.showModal()}>{t('strip.queue')}</button>
+        )}
         {isOpen && <button onClick={() => dialog.current?.showModal()}>{t('strip.cancel')}</button>}
         {job.state === 'incomplete' && (
           <>
@@ -128,6 +132,40 @@ export function TransferStrip({ snapshot }: { snapshot: Snapshot }) {
             >
               {t('strip.cancel.yes')}
             </button>
+          </div>
+        </form>
+      </dialog>
+      <dialog ref={queue} aria-labelledby="queue-title" className="wide">
+        <form method="dialog">
+          <h2 id="queue-title">{t('strip.queue')}</h2>
+          <ul className="failed">
+            {pending
+              .filter((other) => other.id !== job.id)
+              .map((other) => (
+                <li key={other.id}>
+                  <b>
+                    {headline(
+                      other,
+                      snapshot.remembered.find((d) => d.udid === other.device)?.name ??
+                        t('unnamed'),
+                    )}
+                  </b>
+                  <span className="quiet">
+                    {t('strip.files', {
+                      done: count(other.settled_files),
+                      total: count(other.files),
+                    })}
+                  </span>
+                  <button
+                    onClick={() => void send({ method: 'import_first', params: { job: other.id } })}
+                  >
+                    {t('strip.first')}
+                  </button>
+                </li>
+              ))}
+          </ul>
+          <div className="actions">
+            <button>{t('strip.close')}</button>
           </div>
         </form>
       </dialog>

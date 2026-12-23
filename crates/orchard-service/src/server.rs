@@ -621,9 +621,13 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             let (code, until) = app.exchange.pairing_code()?;
             Ok(Reply::PairingCode { code, until })
         }
-        Request::AnswerPhone { request, rights } => app
+        Request::AnswerPhone {
+            request,
+            rights,
+            replaces,
+        } => app
             .exchange
-            .answer_phone(request, rights)
+            .answer_phone(request, rights, replaces)
             .map(|()| Reply::Done),
         Request::ChangePhone { id, name, rights } => app
             .exchange
@@ -691,6 +695,11 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::PauseImport { job } => importer.pause(job).map(|()| Reply::Done),
         Request::ResumeImport { job } => importer.resume(job).map(|()| Reply::Done),
         Request::CancelImport { job } => importer.cancel(job).map(|()| Reply::Done),
+        Request::ImportFirst { job } => importer.put_first(job).map(|()| Reply::Done),
+        Request::ImportTotals => importer.totals().map(Reply::ImportTotals),
+        Request::ImportReport { job, after } => {
+            importer.report(job, after).map(Reply::ImportReport)
+        }
         Request::RetryFailed { job } => importer.retry_failed(job).map(|()| Reply::Done),
         Request::Clips {
             search,
