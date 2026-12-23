@@ -42,6 +42,7 @@ function backup(id: string, started: number, damaged?: number): Backup {
     new_bytes: 1e6,
     absent: 0,
     checked: damaged === undefined ? null : { at: started, damaged },
+    computer: null,
   }
 }
 

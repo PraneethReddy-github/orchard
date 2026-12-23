@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod backup;
 pub mod catalog;
+pub mod claim;
 pub mod clips;
 pub mod contents;
 pub mod convert;

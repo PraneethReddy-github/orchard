@@ -13,6 +13,11 @@ files that stayed the same share their room with the older ones on drives that s
 A failed backup never touches the last good one. Orchard keeps as many as you choose, and always the
 newest good one.
 
+Several computers can use the same folder, on a drive that moves between them or in the network.
+While one of them changes the backups of a device, the others wait or say so. Each removes only old backups that
+it made itself, so “keep 3” on two computers can leave six. If a computer was cut off in the middle,
+another one needs up to three minutes to be sure of that. Every computer needs this version or a later one.
+
 ## Password
 
 Only encrypted backups hold saved passwords, health data and call history. The password belongs to

@@ -22,6 +22,7 @@ use rusqlite::{Connection, OpenFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
+use crate::claim::{Claim, Computer, Pace};
 use crate::contents::property_list;
 use crate::copy::{CopyError, hash_in};
 use crate::replica::sync_dir;
@@ -57,6 +58,10 @@ pub enum BackupError {
     Silent,
     #[error("the device refused: {0}")]
     Refused(String),
+    #[error("the computer “{0}” is changing the backups of this device right now")]
+    InUse(String),
+    #[error("another computer took over the backups of this device meanwhile")]
+    TakenOver,
     #[error("stopped")]
     Stopped,
 }
@@ -88,6 +93,9 @@ pub struct Backup {
     /// What the last check of all its files found.
     #[serde(default)]
     pub checked: Option<Checked>,
+    /// The one that made it. Older ones do not say.
+    #[serde(default)]
+    pub computer: Option<Computer>,
 }
 
 impl Backup {
@@ -146,6 +154,8 @@ struct Known {
 pub struct Vault {
     root: Dir,
     path: PathBuf,
+    computer: Computer,
+    pace: Pace,
 }
 
 /// A backup that is being made. Dropping it leaves its folder, which `begin` removes later.
@@ -154,6 +164,8 @@ pub struct Attempt {
     name: String,
     root: PathBuf,
     base: Option<String>,
+    /// Until this is dropped, no other computer changes the backups of the device.
+    claim: Claim,
 }
 
 impl Attempt {
@@ -200,7 +212,19 @@ impl Vault {
         Ok(Self {
             root: Dir::open_ambient_dir(path, ambient_authority())?,
             path: path.to_owned(),
+            computer: Computer::default(),
+            pace: Pace::default(),
         })
+    }
+
+    /// Several computers can share a folder. Each of them says who it is.
+    #[must_use]
+    pub fn on(self, computer: Computer) -> Self {
+        Self { computer, ..self }
+    }
+
+    fn claim(&self, device: &Dir, stop: &AtomicBool) -> Result<Claim, BackupError> {
+        Claim::take(device, &self.computer, self.pace, stop)
     }
 
     fn id(&self) -> Result<Option<String>, BackupError> {
@@ -236,6 +260,7 @@ impl Vault {
         }
         private_dir(&self.root, udid)?;
         let device = self.root.open_dir(udid)?;
+        let claim = self.claim(&device, stop)?;
         sweep(&device)?;
         let name = format!("{PARTIAL}{:016x}", unique());
         let base = match prepare(&device, &name, udid, stop) {
@@ -251,6 +276,7 @@ impl Vault {
             udid: udid.into(),
             name,
             base,
+            claim,
         })
     }
 
@@ -259,6 +285,7 @@ impl Vault {
     pub fn stage(&self, udid: &str, id: &str, stop: &AtomicBool) -> Result<Attempt, BackupError> {
         let folder = self.backup(udid, id)?;
         let device = self.root.open_dir(udid)?;
+        let claim = self.claim(&device, stop)?;
         sweep(&device)?;
         let name = format!("{PARTIAL}{:016x}", unique());
         private_dir(&device, &name)?;
@@ -287,6 +314,7 @@ impl Vault {
                     udid: udid.into(),
                     name,
                     base: None,
+                    claim,
                 });
             }
             Ok(false) => BackupError::Incomplete("one of its files is missing or damaged"),
@@ -373,6 +401,7 @@ impl Vault {
             new_bytes,
             absent,
             checked: None,
+            computer: Some(self.computer.clone()),
         };
         let time: DateTime<Local> = Local
             .timestamp_millis_opt(about.started)
@@ -391,6 +420,7 @@ impl Vault {
             serde_json::to_writer_pretty(&mut info, &backup).map_err(io::Error::from)?;
             // Everything reaches the drive before the name says that it is complete.
             rustix::fs::syncfs(&info)?;
+            attempt.claim.check()?;
             device.rename(name, &device, &backup.id)?;
             sync_dir(&device)?;
             return Ok(backup);
@@ -506,7 +536,17 @@ impl Vault {
 
     /// Removes a backup, but never the newest one that is not known to be damaged. If all
     /// are damaged, the newest one stays.
-    pub fn remove(&self, udid: &str, id: &str) -> Result<(), BackupError> {
+    pub fn remove(&self, udid: &str, id: &str, stop: &AtomicBool) -> Result<(), BackupError> {
+        self.backup(udid, id)?;
+        let _claim = match self.claim(&self.root.open_dir(udid)?, stop) {
+            // Removing is what makes room again.
+            Err(BackupError::Io(error)) if error.kind() == io::ErrorKind::StorageFull => None,
+            claim => Some(claim?),
+        };
+        self.remove_claimed(udid, id)
+    }
+
+    fn remove_claimed(&self, udid: &str, id: &str) -> Result<(), BackupError> {
         self.backup(udid, id)?;
         let device = self.root.open_dir(udid)?;
         let all = backups_in(&device, udid)?;
@@ -524,12 +564,15 @@ impl Vault {
     }
 
     /// Removes all but the newest ones. The one that `remove` protects stays as well, and so
-    /// does the newest good one that has every file.
-    pub fn keep(&self, udid: &str, count: usize) -> Result<Vec<Backup>, BackupError> {
-        if !is_device(udid) {
-            return Err(BackupError::Device);
-        }
+    /// does the newest good one that has every file. Those of other computers are left to them.
+    pub fn keep(&self, attempt: &Attempt, count: usize) -> Result<Vec<Backup>, BackupError> {
+        attempt.claim.check()?;
+        let udid = attempt.udid.as_str();
         let mut all = backups_in(&self.root.open_dir(udid)?, udid)?;
+        all.retain(|b| {
+            let of = b.computer.as_ref();
+            of.is_none_or(|computer| computer.id == self.computer.id)
+        });
         all.sort_by(|a, b| by_age(b, a));
         let old = all.split_off(count.max(1).min(all.len()));
         let is_whole = |b: &&Backup| !b.is_damaged() && b.absent.unwrap_or(0) == 0;
@@ -539,7 +582,7 @@ impl Vault {
             if Some(&backup.id) == whole.as_ref() {
                 continue;
             }
-            match self.remove(udid, &backup.id) {
+            match self.remove_claimed(udid, &backup.id) {
                 Ok(()) => removed.push(backup),
                 // The last good one, older than damaged ones.
                 Err(BackupError::Newest) => {}
@@ -611,7 +654,7 @@ fn is_device(udid: &str) -> bool {
         && !udid.starts_with('-')
 }
 
-fn unique() -> u64 {
+pub(crate) fn unique() -> u64 {
     use std::hash::{BuildHasher, Hasher, RandomState};
     RandomState::new().build_hasher().finish()
 }
@@ -980,6 +1023,13 @@ mod tests {
         vault.finish(&attempt, &about, &mut |_| {}, &GO).unwrap()
     }
 
+    fn keep(vault: &Vault, count: usize) -> Result<Vec<Backup>, BackupError> {
+        let attempt = vault.begin(UDID, &GO)?;
+        let removed = vault.keep(&attempt, count);
+        vault.abandon(&attempt)?;
+        removed
+    }
+
     fn content(vault: &Vault, backup: &Backup, number: u8) -> Vec<u8> {
         let id = id_of(number);
         let folder = vault.folder(UDID, &backup.id).unwrap();
@@ -1049,18 +1099,18 @@ mod tests {
             .map(|n| make(&vault, &[(1, b"one")], &[1], n * 5_000))
             .collect();
         assert!(matches!(
-            vault.remove(UDID, &all[3].id),
+            vault.remove(UDID, &all[3].id, &GO),
             Err(BackupError::Newest)
         ));
-        let removed = vault.keep(UDID, 2).unwrap();
+        let removed = keep(&vault, 2).unwrap();
         assert_eq!(removed, &all[..2]);
-        assert_eq!(vault.keep(UDID, 0).unwrap(), &all[2..3]);
+        assert_eq!(keep(&vault, 0).unwrap(), &all[2..3]);
         assert_eq!(vault.list().unwrap(), &all[3..]);
         assert_eq!(content(&vault, &all[3], 1), b"one");
-        assert!(vault.keep(UDID, 0).unwrap().is_empty());
+        assert!(keep(&vault, 0).unwrap().is_empty());
         for wrong in ["", ".", "..", "../x", "gone"] {
             assert!(matches!(
-                vault.remove(UDID, wrong),
+                vault.remove(UDID, wrong, &GO),
                 Err(BackupError::Unknown)
             ));
         }
@@ -1101,18 +1151,18 @@ mod tests {
         assert_eq!(damaged, [true, true, false]);
 
         // Retention keeps it although newer ones exist, and so does removing by hand.
-        assert_eq!(vault.keep(UDID, 1).unwrap().len(), 1);
+        assert_eq!(keep(&vault, 1).unwrap().len(), 1);
         assert!(matches!(
-            vault.remove(UDID, &good.id),
+            vault.remove(UDID, &good.id, &GO),
             Err(BackupError::Newest)
         ));
         assert!(matches!(
-            vault.remove(UDID, &shared.id),
+            vault.remove(UDID, &shared.id, &GO),
             Err(BackupError::Unknown)
         ));
         let next = make(&vault, &[(1, b"now")], &[], 20_000);
         assert_eq!(content(&vault, &next, 2), b"two");
-        vault.remove(UDID, &newest.id).unwrap();
+        vault.remove(UDID, &newest.id, &GO).unwrap();
     }
 
     #[test]
@@ -1121,7 +1171,7 @@ mod tests {
         let whole = make(&vault, &[(1, b"one")], &[1], 1_000);
         make(&vault, &[], &[1, 2], 5_000);
         let last = make(&vault, &[], &[1, 2], 9_000);
-        assert_eq!(vault.keep(UDID, 1).unwrap().len(), 1);
+        assert_eq!(keep(&vault, 1).unwrap().len(), 1);
         let left: Vec<_> = vault.list().unwrap().into_iter().map(|b| b.id).collect();
         assert_eq!(left, [last.id, whole.id]);
     }
@@ -1177,10 +1227,10 @@ mod tests {
         std::fs::remove_file(folder.join("01").join(id_of(1))).unwrap();
         let next = make(&vault, &[], &[], 20_000);
         assert_eq!(content(&vault, &next, 1), b"one");
-        vault.remove(UDID, &lost.id).unwrap();
+        vault.remove(UDID, &lost.id, &GO).unwrap();
         let check = vault.check(UDID, &broken.id, &mut |_| {}, &GO).unwrap();
         assert_eq!(check.unreadable, [FILES]);
-        vault.remove(UDID, &broken.id).unwrap();
+        vault.remove(UDID, &broken.id, &GO).unwrap();
         assert_eq!(vault.list().unwrap().len(), 2);
     }
 
@@ -1221,5 +1271,48 @@ mod tests {
             vault.check(UDID, &backup.id, &mut |_| {}, &stopped),
             Err(BackupError::Stopped)
         ));
+    }
+
+    #[test]
+    fn computers_that_share_a_folder_leave_each_other_alone() {
+        let (dir, vault) = vault();
+        let id = vault.id().unwrap().unwrap();
+        let computer = |name: &str| Computer {
+            id: name.into(),
+            name: name.into(),
+        };
+        let pace = Pace {
+            beat: std::time::Duration::from_millis(20),
+            silence: std::time::Duration::from_millis(400),
+        };
+        let of = |name| {
+            let vault = Vault::open(dir.path(), &id).unwrap();
+            let vault = vault.on(computer(name));
+            Vault { pace, ..vault }
+        };
+        let (desk, laptop) = (of("desk"), of("laptop"));
+        for number in 1..=3 {
+            make(&desk, &[(1, b"same")], b"", number * 1000);
+        }
+        let mine = make(&laptop, &[(1, b"same")], b"", 4000);
+        assert_eq!(mine.computer, Some(computer("laptop")));
+        make(&laptop, &[(1, b"same")], b"", 5000);
+        let removed = keep(&laptop, 1).unwrap();
+        assert_eq!(removed, [mine]);
+        assert_eq!(desk.list().unwrap().len(), 4);
+
+        // While one makes a backup, the other neither clears it away nor changes anything.
+        let running = desk.begin(UDID, &GO).unwrap();
+        let last = &desk.list().unwrap()[3];
+        for refused in [
+            laptop.begin(UDID, &GO).map(|_| ()),
+            laptop.remove(UDID, &last.id, &GO),
+        ] {
+            assert!(matches!(refused, Err(BackupError::InUse(name)) if name == "desk"));
+        }
+        assert!(running.root().exists());
+        desk.abandon(&running).unwrap();
+        drop(running);
+        laptop.remove(UDID, &last.id, &GO).unwrap();
     }
 }

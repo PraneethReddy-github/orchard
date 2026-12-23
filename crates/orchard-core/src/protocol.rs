@@ -873,7 +873,7 @@ pub struct BackupsState {
     /// Of all devices, newest first. What was there last if the folder cannot be read now.
     pub made: Vec<Backup>,
     pub task: Option<BackupTask>,
-    /// How the last task of each device ended since the service started.
+    /// How the last task of each device ended, for a month.
     pub ended: BTreeMap<String, BackupEnd>,
 }
 

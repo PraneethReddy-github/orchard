@@ -10,6 +10,7 @@ use orchard_core::archive::PRIVATE;
 use orchard_core::backup::{
     About, Attempt, Backup, BackupDifference, BackupError, MARKER, Vault, free_bytes,
 };
+use orchard_core::claim::Computer;
 use orchard_core::contents::{Contents, ContentsError};
 use orchard_core::device::{DeviceBus, Facts, Link, Trust, mask};
 use orchard_core::extract::{ExtractError, Extraction, Wanted};
@@ -38,6 +39,11 @@ const UNUSED: Duration = Duration::from_secs(10 * 60);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Where the chosen folder is kept in the store.
 const PLACE: &str = "backup_folder";
+/// How the last tasks ended, and what this computer is called in shared folders.
+const ENDED: &str = "backup_ended";
+const COMPUTER: &str = "computer";
+/// How long the end of a task is remembered.
+const REMEMBERED: i64 = 30 * DAY_MS;
 /// Made inside a folder that holds other things already.
 const OWN_FOLDER: &str = "Device backups";
 
@@ -60,6 +66,8 @@ struct Inner {
     looks: u64,
     seen: u64,
     ended: BTreeMap<String, BackupEnd>,
+    /// What the next start finds if this one does not get to the end of the task.
+    cut: Option<(String, BackupEnd)>,
     /// When a backup of a device was last begun, however it ended.
     tried: HashMap<String, Instant>,
 }
@@ -74,6 +82,9 @@ pub struct Backups {
     /// Counts how often it was closed, also while it was being opened.
     closed: AtomicU64,
     planned: Mutex<Option<Planned>>,
+    computer: Computer,
+    /// The service ends, which is not the wish of a person to stop the task.
+    leaving: AtomicBool,
 }
 
 /// Tells how far a task is.
@@ -99,9 +110,20 @@ impl Backups {
         store: Arc<Mutex<Store>>,
         scratch: PathBuf,
     ) -> Result<Arc<Self>, StoreError> {
-        let place = lock(&store).value(PLACE)?;
+        let (place, ended, computer) = {
+            let store = lock(&store);
+            let mut ended: BTreeMap<String, BackupEnd> = store.value(ENDED)?.unwrap_or_default();
+            ended.retain(|_, end| end.at > now() - REMEMBERED);
+            (store.value(PLACE)?, ended, this_computer(&store)?)
+        };
+        // Whoever starts after this takes them for old and tells nobody again.
+        hub.set_backups(BackupsState {
+            ended: ended.clone(),
+            ..BackupsState::default()
+        });
         let inner = Inner {
             place,
+            ended,
             ..Inner::default()
         };
         Ok(Arc::new(Self {
@@ -113,6 +135,8 @@ impl Backups {
             open: Mutex::default(),
             closed: AtomicU64::new(0),
             planned: Mutex::default(),
+            computer,
+            leaving: AtomicBool::new(false),
         }))
     }
 
@@ -151,6 +175,7 @@ impl Backups {
     /// shortcut: a session that ends kills the service after its own time limit, usually 90
     /// seconds. Hold a sleep and shutdown inhibitor if that ever cuts a restore.
     pub async fn stop_and_wait(&self) {
+        self.leaving.store(true, Ordering::Relaxed);
         while !self.stop() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -268,7 +293,7 @@ impl Backups {
         // Only now, so that the last good one stays until there is another.
         let settings = self.hub.settings_changes().borrow().backups;
         if let Some(keep) = settings.keep
-            && let Err(error) = vault.keep(udid, keep.into())
+            && let Err(error) = vault.keep(&attempt, keep.into())
         {
             tracing::warn!(%error, "old backups could not be removed");
         }
@@ -330,9 +355,9 @@ impl Backups {
         let vault = self.vault()?;
         let backup = self.known(udid, id)?;
         let task = task(udid, BackupWork::Remove, Some(id));
-        self.spawn(task, backup.device, move |_, _| {
+        self.spawn(task, backup.device, move |stop, _| {
             vault
-                .remove(&backup.udid, &backup.id)
+                .remove(&backup.udid, &backup.id, stop)
                 .map(|()| Outcome::default())
         })
     }
@@ -414,6 +439,19 @@ impl Backups {
                 inner.tried.insert(udid.clone(), Instant::now());
             }
             inner.task = Some((task, stop.clone()));
+            let end = BackupEnd {
+                work: kind,
+                at: now(),
+                device: device.clone(),
+                problem: Some(if kind == BackupWork::Restore {
+                    UNFINISHED.into()
+                } else {
+                    "Orchard ended while this was going on.".into()
+                }),
+                folder: None,
+            };
+            inner.cut = Some((udid.clone(), end));
+            self.remember(&inner);
             self.publish(&inner);
         }
         let backups = self.clone();
@@ -465,7 +503,11 @@ impl Backups {
                     folder,
                 };
                 inner.ended.insert(udid, end);
+                inner.cut = None;
+            } else if !backups.leaving.load(Ordering::Relaxed) {
+                inner.cut = None;
             }
+            backups.remember(&inner);
             backups.publish(&inner);
         });
         Ok(())
@@ -508,6 +550,24 @@ impl Backups {
             };
             let mut inner = lock(&self.inner);
             inner.ended.insert(due.udid.clone(), end);
+            self.remember(&inner);
+            self.publish(&inner);
+        }
+    }
+
+    fn remember(&self, inner: &Inner) {
+        let mut ended = inner.ended.clone();
+        ended.extend(inner.cut.clone());
+        if let Err(error) = lock(&self.store).set_value(ENDED, &ended) {
+            tracing::warn!(%error, "how a task for backups ended could not be saved");
+        }
+    }
+
+    /// For a device that somebody removed from the list. Its backups stay.
+    pub fn forget(&self, udid: &str) {
+        let mut inner = lock(&self.inner);
+        if inner.ended.remove(udid).is_some() {
+            self.remember(&inner);
             self.publish(&inner);
         }
     }
@@ -554,7 +614,8 @@ impl Backups {
             code: ErrorCode::ArchiveUnavailable,
             message: "Choose a folder for backups first.".into(),
         })?;
-        Vault::open(&place.path, &place.id).map_err(|error| refused(&error))
+        let vault = Vault::open(&place.path, &place.id).map_err(|error| refused(&error))?;
+        Ok(vault.on(self.computer.clone()))
     }
 
     fn known(&self, udid: &str, id: &str) -> Result<Backup, Failure> {
@@ -1114,6 +1175,23 @@ fn busy() -> Failure {
         code: ErrorCode::Busy,
         message: "Something else is being done with backups. Wait for it, or stop it.".into(),
     }
+}
+
+/// The number stays, also if the computer gets another name.
+fn this_computer(store: &Store) -> Result<Computer, StoreError> {
+    let id = match store.value(COMPUTER)? {
+        Some(id) => id,
+        None => {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            store.set_value(COMPUTER, &id)?;
+            id
+        }
+    };
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    Ok(Computer {
+        id,
+        name: name.trim().into(),
+    })
 }
 
 fn refused(error: &BackupError) -> Failure {

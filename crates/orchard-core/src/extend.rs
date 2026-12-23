@@ -81,7 +81,7 @@ pub fn events(before: Option<&Snapshot>, after: &Snapshot, since: i64, now: i64)
     }
     for (udid, end) in &after.backups.ended {
         let was = before.and_then(|b| b.backups.ended.get(udid));
-        if end.work == BackupWork::Make && was.is_none_or(|was| was.at != end.at) {
+        if end.work == BackupWork::Make && was.map_or(end.at > since, |was| was.at != end.at) {
             found.push(event(
                 format!("backup-{}", end.at),
                 EventKind::BackupFinished,

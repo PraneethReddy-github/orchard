@@ -10,6 +10,6 @@ export type BackupsState = { folder: BackupFolder | null,
  */
 made: Array<Backup>, task: BackupTask | null, 
 /**
- * How the last task of each device ended since the service started.
+ * How the last task of each device ended, for a month.
  */
 ended: { [key in string]: BackupEnd }, };

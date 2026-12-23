@@ -230,6 +230,7 @@ function Device(props: {
           <Made
             key={backup.id}
             backup={backup}
+            isShared={new Set(made.map((b) => b.computer?.id)).size > 1}
             before={made[index + 1]}
             isKept={backup === kept}
             isBlocked={busy || isBlocked}
@@ -294,13 +295,15 @@ function Device(props: {
 
 function Made(props: {
   backup: Backup
+  /** Several computers keep backups of this device here. */
+  isShared: boolean
   before: Backup | undefined
   isKept: boolean
   isBlocked: boolean
   onLook: () => void
   onRestore: (() => void) | undefined
 }) {
-  const { backup, before, isKept, isBlocked, onLook, onRestore } = props
+  const { backup, isShared, before, isKept, isBlocked, onLook, onRestore } = props
   const { udid, id, checked, absent } = backup
   const { failure, setFailure, send } = useRequests()
   const [difference, setDifference] = useState<BackupDifference>()
@@ -325,6 +328,7 @@ function Made(props: {
           t('backups.size', { size: bytes(backup.bytes), new: bytes(backup.new_bytes) }),
           t('backups.version', { version: backup.os_version }),
           backup.encrypted && t('backups.encrypted'),
+          isShared && backup.computer && t('backups.computer', { name: backup.computer.name }),
         ]
           .filter(Boolean)
           .join(' · ')}

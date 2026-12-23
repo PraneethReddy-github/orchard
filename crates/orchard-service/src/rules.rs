@@ -919,6 +919,7 @@ mod tests {
             new_bytes: 1,
             absent: Some(0),
             checked: None,
+            computer: None,
         };
         assert!(is_backed_up(&[made("d", 60_000)], "d"));
         assert!(!is_backed_up(&[made("other", 60_000)], "d"));

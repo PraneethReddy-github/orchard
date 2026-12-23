@@ -143,6 +143,7 @@ mod tests {
             new_bytes: 50,
             absent: None,
             checked: None,
+            computer: None,
         }
     }
 

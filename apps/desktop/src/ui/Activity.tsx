@@ -29,7 +29,7 @@ interface Kept {
 const KEY = 'activity'
 const SHOWN = 30
 
-/** What ended, newest first. Failed work on backups is only known until the service ends. */
+/** What ended, newest first. */
 export function entries(snapshot: Snapshot): Entry[] {
   const { imports, upkeep, backups, rules, wireless } = snapshot
   const nameOf = (udid: string) =>

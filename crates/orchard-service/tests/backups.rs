@@ -493,8 +493,8 @@ async fn a_restore_needs_a_fresh_plan_and_the_name_of_the_device() {
         every_days: Some(1),
     });
     let mut again = Fixture { ..f };
-    again.restart();
     let folder = again.state().folder.unwrap().path;
+    again.restart();
     again.backups.choose(&folder).unwrap();
     let secret = || Some("secret".to_owned());
     let waiting = again.backups.plan_restore(PHONE, PHONE, &id, secret());
@@ -572,4 +572,40 @@ async fn a_restore_is_never_cut_once_the_device_gets_data() {
     f.backups.stop_and_wait().await;
     assert_eq!(f.ended(BackupWork::Restore).await, None);
     assert!(f.dir.path().join("phone.restored/Manifest.db").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_backup_is_still_known_after_a_new_start() {
+    let mut f = Fixture::start(0, 1000).await;
+    f.backups.choose(&f.drive()).unwrap();
+    f.make().await;
+    std::fs::write(f.dir.path().join("phone/Manifest.db"), "broken").unwrap();
+    f.backups.start(PHONE, true).unwrap();
+    let problem = f.ended(BackupWork::Make).await;
+    assert!(problem.is_some());
+    f.restart();
+    let end = f.state().ended.remove(PHONE).unwrap();
+    assert_eq!(end.problem, problem);
+    f.backups.forget(PHONE);
+    f.restart();
+    assert!(f.state().ended.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_the_end_of_the_service_cut_is_no_secret() {
+    let mut f = Fixture::start(200, 1000).await;
+    f.backups.choose(&f.drive()).unwrap();
+    // A person who stops one knows about it.
+    f.backups.start(PHONE, true).unwrap();
+    assert!(f.backups.stop());
+    f.until(|f| f.state().task.is_none()).await;
+    f.restart();
+    assert!(f.state().ended.is_empty());
+    f.backups.choose(&f.drive()).unwrap();
+    f.backups.start(PHONE, true).unwrap();
+    f.backups.stop_and_wait().await;
+    f.until(|f| f.state().task.is_none()).await;
+    f.restart();
+    let end = f.state().ended.remove(PHONE).unwrap();
+    assert!(end.problem.unwrap().contains("Orchard ended"));
 }
