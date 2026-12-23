@@ -3255,7 +3255,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "orchard-clipboard"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rustix",
  "thiserror 2.0.21",
@@ -3267,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "orchard-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "aes-kw",
@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "orchard-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "orchard-core",
  "orchard-service",
@@ -3309,7 +3309,7 @@ dependencies = [
 
 [[package]]
 name = "orchard-gateway"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "orchard-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "orchard-usb"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "cap-std",
