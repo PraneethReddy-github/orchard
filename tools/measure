@@ -1,0 +1,94 @@
+#!/bin/sh
+# Measures the optimized programs with a made-up phone: start, idle, a large library and speed.
+# Folders are on the disk of the project, in artifacts/measure, and are removed afterwards.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+exec "$root/tools/dev/run" env SMALL="${SMALL:-20000}" sh -euc '
+  cargo build --release --frozen --quiet -j10 --target-dir target/measure -p orchard-service \
+    --features orchard-service/simulation
+  python3 - <<"PY"
+import json, os, shutil, subprocess, sys, time
+from functools import partial
+from pathlib import Path
+
+print = partial(print, flush=True)
+
+SMALL, LARGE = int(os.environ.get("SMALL", 20_000)), 2
+top = Path("artifacts/measure").resolve()
+shutil.rmtree(top, ignore_errors=True)
+phone, home = top / "phone", top / "home"
+(home / "run").mkdir(parents=True, mode=0o700)
+block = os.urandom(1 << 20)
+for i in range(SMALL):
+    folder = phone / f"DCIM/{100 + i // 1000}APPLE"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"IMG_{i % 10000:04}.HEIC").write_bytes(i.to_bytes(4, "big") + block[: 2000 + i % 3000])
+folder = phone / "DCIM/999APPLE"
+folder.mkdir()
+for i in range(LARGE):
+    with open(folder / f"IMG_{i:04}.MOV", "wb") as file:
+        for part in range(1024):
+            file.write(bytes([i]) + part.to_bytes(4, "big") + block[5:])
+print("the made-up phone:", SMALL, "pictures and", LARGE, "videos of 1 GiB")
+
+no = {"state": "unsupported"}
+devices = [{
+    "udid": "00008140-000A11220E88801C", "trust": "trusted",
+    "facts": {"name": "Phone", "product_type": "iPhone17,1", "os_version": "26.1", "serial": no,
+              "battery": {"percent": no, "charging": no, "health_percent": no, "cycles": no},
+              "capacity_bytes": no, "free_bytes": no},
+    "answers": ["trusted"], "media": str(phone)}]
+(top / "devices.json").write_text(json.dumps(devices))
+os.sync()
+bin = Path("target/measure/release").resolve()
+env = {**os.environ, "HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run")}
+for name in ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY"):
+    env.pop(name, None)
+
+def orchard(*args):
+    done = subprocess.run([bin / "orchard", "--json", *args], env=env, capture_output=True, text=True)
+    return json.loads(done.stdout) if done.returncode == 0 and done.stdout else None
+
+def start():
+    began = time.monotonic()
+    service = subprocess.Popen([bin / "orchardd", "--simulate", top / "devices.json"], env=env,
+                               stderr=open(top / "log", "w"))
+    while orchard("health") is None:
+        time.sleep(0.01)
+    return service, time.monotonic() - began
+
+def use(process):
+    parts = Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+    cpu = (int(parts[11]) + int(parts[12])) / os.sysconf("SC_CLK_TCK")
+    lines = Path(f"/proc/{process.pid}/status").read_text().splitlines()
+    sizes = {l.split()[0]: int(l.split()[1]) // 1024 for l in lines if l.startswith("Vm") or l.startswith("Rss")}
+    return cpu, sizes["RssAnon:"], sizes["VmHWM:"]
+
+service, took = start()
+print(f"start, empty: {took * 1000:.0f} ms")
+archive = top / "archive"
+archive.mkdir()
+began = time.monotonic()
+orchard("scan")
+done = subprocess.run([bin / "orchard", "--json", "import", str(archive)], env=env, capture_output=True, text=True)
+took, (cpu, now, most) = time.monotonic() - began, use(service)
+job = orchard("imports")[0]
+size = job["bytes"] / 1e6
+print(f"read the list and import {job["imported"]} files, {size:.0f} MB, flushed and read back: {took:.1f} s")
+print(f"  processor time {cpu:.1f} s, memory {now} MB of its own, {most} MB at most with files")
+began = time.monotonic(); orchard("scan"); print(f"read the list again: {time.monotonic() - began:.2f} s")
+service.terminate(); service.wait()
+service, took = start()
+print(f"start with that library: {took * 1000:.0f} ms")
+time.sleep(5)
+before = use(service)[0]; time.sleep(15); cpu, now, _ = use(service)
+print(f"idle for 15 s: {(cpu - before) / 15 * 100:.2f} % of one processor, {now} MB of its own")
+began = time.monotonic(); orchard("usage"); print(f"what uses the space: {time.monotonic() - began:.2f} s")
+data = sum(f.stat().st_size for f in (home / ".local").rglob("*") if f.is_file()) / 1e6
+extra = sum(f.stat().st_size for f in (archive / ".orchard").rglob("*") if f.is_file()) / 1e6
+print(f"on disk: {data:.0f} MB for the database, {extra:.0f} MB of records in the archive")
+service.terminate(); service.wait()
+shutil.rmtree(top)
+sys.exit(job["failed"] != 0)
+PY
+'

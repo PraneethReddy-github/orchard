@@ -444,4 +444,41 @@ mod tests {
             Err(StoreError::TooNew { found: 999, .. })
         ));
     }
+
+    #[test]
+    fn a_database_of_every_older_version_is_brought_up_to_date() {
+        for old in 1..MIGRATIONS.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            let db = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..old] {
+                db.execute_batch(step).unwrap();
+            }
+            db.pragma_update(None, "user_version", old as i64).unwrap();
+            db.execute_batch(
+                "INSERT INTO device (udid, name, model, os_version, first_seen, last_seen)
+                 VALUES ('d', 'Phone', 'iPhone17,1', '26.1', 1, 2);",
+            )
+            .unwrap();
+            if old >= 2 {
+                db.execute_batch(
+                    "INSERT INTO archive (id, path, added) VALUES ('a', '/photos', 1);
+                     INSERT INTO archived_file
+                       (archive, device, source_path, size, modified_ns, path, sha256, verified)
+                     VALUES ('a', 'd', 'x', 1, 1, 'x', 'hash', 1);",
+                )
+                .unwrap();
+            }
+            drop(db);
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.remembered().unwrap().len(), 1, "from version {old}");
+            assert_eq!(store.archives().unwrap().len(), usize::from(old >= 2));
+            store.save_settings(&Settings::default()).unwrap();
+            let sound: String = store
+                .db
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sound, "ok");
+        }
+    }
 }

@@ -1,7 +1,7 @@
 # Made from the programs that tools/package/build put into target/app/root.
 id: local.orchard.Orchard
 runtime: org.gnome.Platform
-runtime-version: "49"
+runtime-version: "51"
 sdk: org.gnome.Sdk
 command: orchard-desktop
 finish-args:
