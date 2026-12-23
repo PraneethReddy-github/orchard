@@ -1,6 +1,6 @@
 //! A folder on Linux that holds imported originals.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -131,21 +131,49 @@ impl Archive {
     }
 
     pub(crate) fn record(&self, evidence: &Evidence) -> io::Result<()> {
+        self.record_all(std::slice::from_ref(evidence))
+    }
+
+    /// Makes files that were placed without a flush survive a power loss, and only then writes
+    /// down that they are there. One flush for many small files saves most of their time.
+    pub fn settle(&self, records: &[Evidence]) -> io::Result<()> {
+        let folders: BTreeSet<&str> = records
+            .iter()
+            .map(|record| {
+                record
+                    .path
+                    .rsplit_once('/')
+                    .map_or(".", |(folder, _)| folder)
+            })
+            .collect();
+        for folder in folders {
+            flush(&self.root, Path::new(folder))?;
+        }
+        self.record_all(records)
+    }
+
+    fn record_all(&self, records: &[Evidence]) -> io::Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
         let mut options = OpenOptions::new();
         options.read(true).append(true).create(true);
         let mut file = self.root.open_with(MANIFEST, &options)?;
-        let mut line = serde_json::to_vec(evidence)?;
-        line.push(b'\n');
+        let mut lines = Vec::new();
+        for record in records {
+            serde_json::to_writer(&mut lines, record)?;
+            lines.push(b'\n');
+        }
         // A crash can leave half a line, which must not swallow this one.
         if file.metadata()?.len() > 0 {
             file.seek(SeekFrom::End(-1))?;
             let mut last = [0];
             file.read_exact(&mut last)?;
             if last != *b"\n" {
-                line.insert(0, b'\n');
+                lines.insert(0, b'\n');
             }
         }
-        file.write_all(&line)?;
+        file.write_all(&lines)?;
         file.sync_data()
     }
 
@@ -217,8 +245,9 @@ impl Archive {
 
     /// Moves a finished partial into place. Fails with `AlreadyExists` rather
     /// than replacing anything, also on file systems that ignore case.
+    /// The new name survives a power loss only after `settle`.
     pub(crate) fn publish(&self, partial: &str, target: &str) -> io::Result<()> {
-        publish_in(&self.root, partial, target)
+        place_in(&self.root, partial, target)
     }
 
     /// Moves a file to where it can be found again. Returns `false` for anything else.
@@ -259,6 +288,13 @@ impl Archive {
 
 /// Moves a finished partial of `root` to `target` in the same folder tree. Never replaces.
 pub(crate) fn publish_in(root: &Dir, partial: &str, target: &str) -> io::Result<()> {
+    place_in(root, partial, target)?;
+    // The new name must survive power loss as well as the contents do.
+    let folder = target.rsplit_once('/').map_or(".", |(folder, _)| folder);
+    flush(root, Path::new(folder))
+}
+
+fn place_in(root: &Dir, partial: &str, target: &str) -> io::Result<()> {
     let (folder, name) = target.rsplit_once('/').unwrap_or((".", target));
     if !root.exists(folder) {
         root.create_dir_all(folder)?;
@@ -283,8 +319,7 @@ pub(crate) fn publish_in(root: &Dir, partial: &str, target: &str) -> io::Result<
         }
         other => other?,
     }
-    // The new name must survive power loss as well as the contents do.
-    flush(root, Path::new(folder))
+    Ok(())
 }
 
 fn flush(root: &Dir, folder: &Path) -> io::Result<()> {

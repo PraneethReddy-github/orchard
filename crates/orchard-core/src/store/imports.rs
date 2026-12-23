@@ -511,12 +511,19 @@ impl Store {
     }
 
     pub fn next_item(&self, job: i64) -> Result<Option<Item>, StoreError> {
+        self.next_item_except(job, &[])
+    }
+
+    /// Passes over items that were copied but are not finished yet.
+    pub fn next_item_except(&self, job: i64, done: &[i64]) -> Result<Option<Item>, StoreError> {
         Ok(self
             .db
             .query_row(
                 "SELECT id, source_path, size, modified_ns, target, attempts FROM job_item
-                 WHERE job = ?1 AND state = 'waiting' ORDER BY attempts, id LIMIT 1",
-                [job],
+                 WHERE job = ?1 AND state = 'waiting'
+                   AND id NOT IN (SELECT value FROM json_each(?2))
+                 ORDER BY attempts, id LIMIT 1",
+                params![job, serde_json::to_string(done)?],
                 |r| {
                     Ok(Item {
                         id: r.get(0)?,
@@ -540,39 +547,52 @@ impl Store {
         copied: &Copied,
         now: i64,
     ) -> Result<(), StoreError> {
-        let state = match copied.outcome {
-            Outcome::Imported => ItemState::Imported,
-            Outcome::AlreadyPresent => ItemState::AlreadyPresent,
-            Outcome::Skipped => ItemState::Skipped,
-        };
+        self.finish_items(device, archive, [(item, copied)], now)
+    }
+
+    /// The same for many, which costs one flush of the disk instead of one for each.
+    pub fn finish_items<'a>(
+        &mut self,
+        device: &str,
+        archive: &str,
+        items: impl IntoIterator<Item = (&'a Item, &'a Copied)>,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let tx = self.db.transaction()?;
-        tx.execute(
-            "UPDATE job_item SET state = ?2, target = ?3, note = NULL WHERE id = ?1",
-            params![item.id, text(&state)?, copied.path],
-        )?;
-        if state != ItemState::Skipped {
-            // Whatever was known to be there before is not there any more.
+        for (item, copied) in items {
+            let state = match copied.outcome {
+                Outcome::Imported => ItemState::Imported,
+                Outcome::AlreadyPresent => ItemState::AlreadyPresent,
+                Outcome::Skipped => ItemState::Skipped,
+            };
             tx.execute(
-                "DELETE FROM archived_file WHERE archive = ?1 AND path = ?2 AND sha256 != ?3",
-                params![archive, copied.path, copied.sha256],
+                "UPDATE job_item SET state = ?2, target = ?3, note = NULL WHERE id = ?1",
+                params![item.id, text(&state)?, copied.path],
             )?;
-            tx.execute(
-                "INSERT INTO archived_file
+            if state != ItemState::Skipped {
+                // Whatever was known to be there before is not there any more.
+                tx.execute(
+                    "DELETE FROM archived_file WHERE archive = ?1 AND path = ?2 AND sha256 != ?3",
+                    params![archive, copied.path, copied.sha256],
+                )?;
+                tx.execute(
+                    "INSERT INTO archived_file
                    (archive, device, source_path, size, modified_ns, path, sha256, verified)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (archive, device, source_path, size, modified_ns) DO UPDATE SET
                    path = excluded.path, sha256 = excluded.sha256, verified = excluded.verified",
-                params![
-                    archive,
-                    device,
-                    item.source_path,
-                    item.size as i64,
-                    item.modified_ns,
-                    copied.path,
-                    copied.sha256,
-                    now
-                ],
-            )?;
+                    params![
+                        archive,
+                        device,
+                        item.source_path,
+                        item.size as i64,
+                        item.modified_ns,
+                        copied.path,
+                        copied.sha256,
+                        now
+                    ],
+                )?;
+            }
         }
         tx.commit()?;
         self.changed();

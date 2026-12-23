@@ -101,6 +101,20 @@ pub fn copy(
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<Copied, CopyError> {
+    let (copied, evidence) = copy_unsettled(source, archive, job, stop, progress)?;
+    archive.settle(evidence.as_slice())?;
+    Ok(copied)
+}
+
+/// The same, but the caller has to settle the evidence before the file counts as saved.
+/// Until then a power loss can take the file away again.
+pub fn copy_unsettled(
+    source: &mut dyn Source,
+    archive: &Archive,
+    job: &Job,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(Copied, Option<Evidence>), CopyError> {
     if !is_safe(job.target) || job.target.is_empty() {
         return Err(CopyError::UnsafeName);
     }
@@ -184,24 +198,23 @@ pub fn copy(
     }
 
     let (path, outcome) = place(archive, job, &partial, &sha256, stop)?;
-    if outcome != Outcome::Skipped {
-        archive.record(&Evidence {
-            path: path.clone(),
-            source: job.path.into(),
-            size: job.meta.size,
-            modified_ns: job.meta.modified_ns,
-            sha256: sha256.clone(),
-            verified: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64),
-        })?;
-    }
+    let evidence = (outcome != Outcome::Skipped).then(|| Evidence {
+        path: path.clone(),
+        source: job.path.into(),
+        size: job.meta.size,
+        modified_ns: job.meta.modified_ns,
+        sha256: sha256.clone(),
+        verified: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+    });
     discard(archive, &partial, &checkpoint);
-    Ok(Copied {
+    let copied = Copied {
         path,
         sha256,
         outcome,
-    })
+    };
+    Ok((copied, evidence))
 }
 
 fn place(

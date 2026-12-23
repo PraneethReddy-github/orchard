@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use orchard_core::archive::{Archive, ArchiveError};
-use orchard_core::copy::{CopyError, Job, OnConflict, copy, discard_partial, missing_bytes};
+use orchard_core::archive::{Archive, ArchiveError, Evidence};
+use orchard_core::copy::{
+    Copied, CopyError, Job, OnConflict, copy_unsettled, discard_partial, missing_bytes,
+};
 use orchard_core::device::{DeviceBus, Trust};
 use orchard_core::photos::{Fetched, PhotosError, compare, fetch, inspect};
 use orchard_core::protocol::{Active, DeviceMedia, ErrorCode, Failure, Imports, Snapshot, Started};
@@ -128,8 +130,42 @@ fn request<'a>(job: &'a JobSummary, item: &'a Item, on_conflict: OnConflict) -> 
     }
 }
 
+/// So large that flushing it alone costs little.
+const LONG: u64 = 32 * 1024 * 1024;
+
+/// Files that are in place, but do not count as saved before all of them were flushed.
+struct Batch {
+    done: Vec<(Item, Copied)>,
+    evidence: Vec<Evidence>,
+    since: Instant,
+}
+
+impl Batch {
+    fn is_due(&self) -> bool {
+        let bytes: u64 = self.done.iter().map(|(item, _)| item.size).sum();
+        !self.done.is_empty()
+            && (self.done.len() >= 64
+                || bytes >= LONG
+                || self.since.elapsed() >= Duration::from_millis(500))
+    }
+
+    fn add(&mut self, item: &Item, copied: Copied, evidence: Option<Evidence>) {
+        if self.done.is_empty() {
+            self.since = Instant::now();
+        }
+        self.done.push((item.clone(), copied));
+        self.evidence.extend(evidence);
+    }
+
+    fn ids(&self) -> Vec<i64> {
+        self.done.iter().map(|(item, _)| item.id).collect()
+    }
+}
+
 /// How the import goes on after one file.
 enum Step {
+    /// In its place, but not settled.
+    Placed(Copied, Option<Evidence>),
     Next,
     /// The drive came back in the meantime, so the same file is tried again there.
     Reopened(Archive),
@@ -620,6 +656,63 @@ impl Importer {
         stop: &AtomicBool,
         gone: &AtomicBool,
     ) -> Result<Turn, StoreError> {
+        let mut batch = Batch {
+            done: Vec::new(),
+            evidence: Vec::new(),
+            since: Instant::now(),
+        };
+        let turn = self.copy_each(job, source, &mut archive, stop, gone, &mut batch);
+        let turn = turn?;
+        Ok(self.settle(job, &archive, &mut batch)?.unwrap_or(turn))
+    }
+
+    /// Whatever cannot be settled stays in the queue and is looked at again. Returns how the
+    /// import goes on if it cannot.
+    fn settle(
+        &self,
+        job: &JobSummary,
+        archive: &Archive,
+        batch: &mut Batch,
+    ) -> Result<Option<Turn>, StoreError> {
+        let done = std::mem::take(&mut batch.done);
+        let evidence = std::mem::take(&mut batch.evidence);
+        if done.is_empty() {
+            return Ok(None);
+        }
+        let error = match archive.settle(&evidence) {
+            Ok(()) => {
+                let items = done.iter().map(|(item, copied)| (item, copied));
+                let mut store = lock(&self.store);
+                store.finish_items(&job.device, &job.archive, items, now())?;
+                return Ok(None);
+            }
+            Err(error) => CopyError::from(error),
+        };
+        // The files are not to blame for a full or a missing drive.
+        let wait = match error {
+            CopyError::Full => Some(WaitFor::Space),
+            _ => self.open_archive(&job.archive)?.err(),
+        };
+        let store = lock(&self.store);
+        if let Some(reason) = wait {
+            store.wait(job.id, reason)?;
+            return Ok(Some(Turn::Wait));
+        }
+        for (item, _) in &done {
+            store.fail_item(item.id, &error.to_string(), item.attempts + 1 < ATTEMPTS)?;
+        }
+        Ok(None)
+    }
+
+    fn copy_each(
+        &self,
+        job: &JobSummary,
+        source: &mut dyn Source,
+        archive: &mut Archive,
+        stop: &AtomicBool,
+        gone: &AtomicBool,
+        batch: &mut Batch,
+    ) -> Result<Turn, StoreError> {
         let run = Run {
             job,
             on_conflict: lock(&self.store).on_conflict(job.id)?,
@@ -646,7 +739,18 @@ impl Importer {
                 lock(&self.store).wait(job.id, WaitFor::Device)?;
                 return Ok(Turn::Wait);
             }
-            let Some(item) = lock(&self.store).next_item(job.id)? else {
+            if batch.is_due()
+                && let Some(turn) = self.settle(job, archive, batch)?
+            {
+                return Ok(turn);
+            }
+            let Some(item) = lock(&self.store).next_item_except(job.id, &batch.ids())? else {
+                if !batch.done.is_empty() {
+                    if let Some(turn) = self.settle(job, archive, batch)? {
+                        return Ok(turn);
+                    }
+                    continue;
+                }
                 let store = lock(&self.store);
                 let state = if store.failures(job.id)?.is_empty() {
                     JobState::Done
@@ -656,6 +760,12 @@ impl Importer {
                 store.set_job_state(job.id, state, now())?;
                 return Ok(Turn::Next);
             };
+            // Nothing small waits for a long file or a pause.
+            if (item.attempts > 0 || item.size >= LONG)
+                && let Some(turn) = self.settle(job, archive, batch)?
+            {
+                return Ok(turn);
+            }
             if item.attempts > 0 {
                 let until = Instant::now() + Duration::from_millis(500 << item.attempts.min(4));
                 while Instant::now() < until
@@ -665,15 +775,19 @@ impl Importer {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
-            if !has_room(&archive, &run.request(&item)) {
+            if !has_room(archive, &run.request(&item)) {
                 lock(&self.store).wait(job.id, WaitFor::Space)?;
                 return Ok(Turn::Wait);
             }
             let first = reopened_for != Some(item.id);
-            match self.copy_one(&run, &archive, &item, source, &mut speed, first)? {
+            match self.copy_one(&run, archive, &item, source, &mut speed, first)? {
                 Step::Next => {}
+                Step::Placed(copied, evidence) => batch.add(&item, copied, evidence),
                 Step::Reopened(again) => {
-                    archive = again;
+                    // What was placed before and never flushed may be gone. It is looked at again.
+                    batch.done.clear();
+                    batch.evidence.clear();
+                    *archive = again;
                     reopened_for = Some(item.id);
                 }
                 Step::End(turn) => return Ok(turn),
@@ -695,7 +809,7 @@ impl Importer {
         let mut before: Option<u64> = None;
         let limit = lock(&self.store).settings()?.imports.max_speed;
         let limit = u64::from(limit) * 1_000_000;
-        let copied = copy(source, archive, &request, run.stop, &mut |copied| {
+        let copied = copy_unsettled(source, archive, &request, run.stop, &mut |copied| {
             let more = copied - before.unwrap_or(copied);
             speed.moved += more;
             speed.pace(more, limit, run.stop);
@@ -717,9 +831,8 @@ impl Importer {
         });
 
         let error = match copied {
-            Ok(copied) => {
-                lock(&self.store).finish_item(&job.device, &job.archive, item, &copied, now())?;
-                return Ok(Step::Next);
+            Ok((copied, evidence)) => {
+                return Ok(Step::Placed(copied, evidence));
             }
             Err(error) => error,
         };

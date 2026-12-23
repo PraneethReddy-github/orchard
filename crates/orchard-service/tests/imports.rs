@@ -1630,3 +1630,81 @@ async fn an_import_that_was_put_first_overtakes_the_one_that_runs() {
     until(&mut updates, |s| state(s, ids[0]) == Some(JobState::Done)).await;
     files.assert_arrived();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_small_files_are_all_proven_also_when_the_import_is_paused_between() {
+    let files = Files::new();
+    for i in 0..300 {
+        files.write(&format!("IMG_1{i:03}.HEIC"), 1500);
+    }
+    let service = Service::start(files.dir.path(), Arc::default());
+    let mut updates = service.updates().await;
+    service.bus.attach(files.device(0));
+    until(&mut updates, |s| new_files(s) == Some(303)).await;
+    let archive = service.add_archive(&files.archive()).await;
+    let id = service.import(&archive).await.unwrap();
+    until(&mut updates, |s| {
+        s.imports.jobs.iter().any(|j| j.imported > 20)
+    })
+    .await;
+    let _ = service.call(Request::PauseImport { job: id }).await;
+    until(&mut updates, |s| state(s, id) != Some(JobState::Running)).await;
+    let _ = service.call(Request::ResumeImport { job: id }).await;
+    let ended = until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
+    let ended = job(&ended, id);
+    assert_eq!(
+        (ended.imported, ended.failed),
+        (303, 0),
+        "nothing is done twice"
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let depth = orchard_core::verify::Depth::Hash;
+    let checked =
+        orchard_core::verify::verify(&files.archive(), depth, &stop, &mut |_, _| {}).unwrap();
+    assert_eq!((checked.verified, checked.lost_records), (303, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_that_leaves_between_small_files_costs_no_file_an_attempt() {
+    let files = Files::new();
+    for i in 0..200 {
+        files.write(&format!("IMG_1{i:03}.HEIC"), 1500);
+    }
+    let service = Service::start(files.dir.path(), Arc::default());
+    let mut updates = service.updates().await;
+    service.bus.attach(files.device(2));
+    until(&mut updates, |s| new_files(s) == Some(203)).await;
+    let archive = service.add_archive(&files.archive()).await;
+    let id = service.import(&archive).await.unwrap();
+    let away = files.dir.path().join("away");
+    for round in 1..=4 {
+        until(&mut updates, |s| {
+            s.imports.jobs.iter().any(|j| j.imported >= round * 5)
+        })
+        .await;
+        // The place of the records cannot be written, as if the drive had left.
+        std::fs::rename(files.archive(), &away).unwrap();
+        let manifest = away.join(".orchard/manifest.jsonl");
+        let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&manifest, mode(0o400)).unwrap();
+        until(&mut updates, |s| waits_for(s, id) == Some(WaitFor::Drive)).await;
+        std::fs::set_permissions(&manifest, mode(0o600)).unwrap();
+        std::fs::rename(&away, files.archive()).unwrap();
+        service
+            .call(Request::ResumeImport { job: id })
+            .await
+            .unwrap();
+    }
+    let ended = until(&mut updates, |s| {
+        matches!(state(s, id), Some(JobState::Done | JobState::Incomplete))
+    })
+    .await;
+    let ended = job(&ended, id);
+    assert_eq!(ended.failed, 0);
+    assert_eq!(ended.imported + ended.already_present, 203);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let depth = orchard_core::verify::Depth::Hash;
+    let checked =
+        orchard_core::verify::verify(&files.archive(), depth, &stop, &mut |_, _| {}).unwrap();
+    assert_eq!((checked.verified, checked.lost_records), (203, 0));
+}
