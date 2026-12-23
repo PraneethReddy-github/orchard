@@ -24,7 +24,21 @@ if flock -n -x 9; then
   done
 fi
 flock -s 9
-exec podman run --rm --init --userns=keep-id --security-opt label=disable \
-  -v "$root:/work" -v "$cache/registry:/opt/cargo/registry" -v "$cache/git:/opt/cargo/git" \
-  -v "$cache/npm:/npm" -e npm_config_cache=/npm -e HOME=/tmp -e CI=1 \
-  -w /work "$image" "$@"
+inside() {
+  podman run --rm --init --userns=keep-id --security-opt label=disable \
+    -v "$root:/work" -v "$cache/registry:/opt/cargo/registry" -v "$cache/git:/opt/cargo/git" \
+    -v "$cache/npm:/npm" -e npm_config_cache=/npm -e HOME=/tmp -e CI=1 \
+    -w /work "$image" "$@"
+}
+# The packages of the window, exactly as they are locked.
+web=$root/apps/desktop
+if [ ! "$web/node_modules/.package-lock.json" -nt "$web/package-lock.json" ]; then
+  exec 8>"$root/target/.npm.lock"
+  flock 8
+  if [ ! "$web/node_modules/.package-lock.json" -nt "$web/package-lock.json" ]; then
+    inside sh -c 'cd apps/desktop && npm ci --silent --no-fund --no-audit' >&2
+    touch "$web/node_modules/.package-lock.json"
+  fi
+  flock -u 8
+fi
+inside "$@"
