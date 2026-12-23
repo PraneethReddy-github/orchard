@@ -41,4 +41,5 @@ exec podman run --rm --init --cap-add all --security-opt unmask=ALL --security-o
   xdotool search --name "^Orchard$" > /dev/null || { cat /tmp/window.log; echo "no window"; exit 1; }
   import -window root /artifacts/package-screens/flatpak.png
   cp orchard.flatpak "/artifacts/packages/Orchard-$VERSION-x86_64.flatpak"
+  cd /artifacts/packages && sha256sum -- *."$(uname -m)".rpm *.deb *.AppImage *.flatpak > SHA256SUMS
   echo "ok    flatpak"'
