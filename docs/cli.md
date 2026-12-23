@@ -10,10 +10,10 @@ run `orchard background on`. `orchard help COMMAND` explains every option. Only 
 | Proof and copies, also without the service | `verify`, `replica create`, `replica sync`, `replica displaced`, `replica restore` |
 | Files and storage | `files`, `usage` |
 | Clipboard | `clips`, `copy`, `private` |
-| Phones | `phones`, `send`, `handoff`, `mirror` |
+| Phones | `phones`, `phones pair`, `change`, `remove`, `send`, `handoff`, `mirror` |
 | Backups | `backup folder`, `create`, `list`, `check`, `compare`, `show`, `extract`, `restore`, `password`, `remove` |
 | By itself | `rules`, `background`, `integrations` |
-| Window and version | `lock`, `update` |
+| Window and version | `settings`, `settings set`, `lock`, `update` |
 
 ## Scripts
 
@@ -31,6 +31,12 @@ stays within one version of the first number. Messages for people go to standard
     orchard --json report 12 > report.json
     orchard replica sync ~/Pictures/iPhone /media/disk/iPhone           # only shows
     orchard replica sync ~/Pictures/iPhone /media/disk/iPhone --apply
+
+    orchard settings set backups.keep 5
+    orchard settings set wireless.on true
+    orchard phones pair --may get-files,get-clipboard
+
+An open window shows changed settings when it gets the focus again.
 
 Passwords are asked for or read from standard input. They are never options. A restore needs a
 person in a terminal.

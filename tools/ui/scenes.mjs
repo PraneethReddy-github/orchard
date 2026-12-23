@@ -1,6 +1,6 @@
 /** Checks each device state in the real app and keeps a screenshot of it. */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import https from "node:https";
 import { createServer } from "node:net";
 import {
@@ -9,6 +9,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
@@ -1067,6 +1068,36 @@ const scenes = {
     await app.shoot("clipboard-shared-1366-light");
     const shared = await phone("GET", "clipboard?as=json");
     assert.match(JSON.stringify(shared), /Gate B14/);
+
+    // A second phone, connected without the window. Now the file managers offer both.
+    const may = ["phones", "pair", "--yes", "--may", "get-files"];
+    const pairing = spawn("target/ui/debug/orchard", may, { env: app.env });
+    let told = "";
+    pairing.stderr.on("data", (text) => (told += text));
+    await until("there is a code", () => /Code: +\S/.test(told));
+    const [, second] = /Code: +(\S+)/.exec(told);
+    const other = phone("POST", "pair", { code: second, name: "Work" });
+    assert.ok((await other).token);
+    const both = async () => (await readdir(script).catch(() => [])).sort();
+    await until("both have an entry", async () => (await both()).length === 2);
+    assert.deepEqual(await both(), ["Mara’s iPhone", "Work"]);
+    execFileSync(join(script, "Work"), ["-one more.txt"], {
+      cwd: app.home,
+      env: app.env,
+    });
+    assert.match((await app.cli("phones")).out, /0 of 1 files to Work/);
+    const less = ["phones", "change", "work", "--deny", "get-files"];
+    assert.equal((await app.cli(...less)).code, 0);
+    await until("one is no choice", () => stat(script).then((s) => s.isFile()));
+    assert.equal((await app.cli("phones", "remove", "work")).code, 0);
+
+    const dark = ["settings", "set", "theme", "dark"];
+    assert.equal((await app.cli(...dark)).code, 0);
+    assert.match((await app.cli("settings")).out, /^theme = "dark"$/m);
+    await app.run("window.dispatchEvent(new Event('focus'))");
+    await until("the window follows", () =>
+      app.run("document.documentElement.dataset.theme === 'dark'"),
+    );
     await app.click("Send & receive");
     await app.sees("on the phone");
     assert.match((await phone("GET", "control")).message, /not allowed/);

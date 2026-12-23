@@ -58,6 +58,14 @@ export function useSettings(connected: boolean): SettingsState {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the state is set after the service answers
     if (connected) void load()
+    // The command line changes settings as well, and a person comes back from there.
+    const again = () => {
+      if (connected) void load()
+    }
+    window.addEventListener('focus', again)
+    return () => {
+      window.removeEventListener('focus', again)
+    }
   }, [connected, load])
 
   async function drain() {

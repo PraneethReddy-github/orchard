@@ -22,12 +22,14 @@ use orchard_core::personal::{self, PersonalKind};
 use orchard_core::protocol::{
     BackupContents, BackupItems, BackupStep, BackupsState, Bus, Check, ConnectedDevice, DriveSpace,
     ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, Finding, Grant, ItemsOf,
-    MirrorSound, MirrorStage, NoteKind, Phone, Reply, Request, Snapshot, Started, UsageReport,
-    Wireless, WirelessState,
+    MirrorSound, MirrorStage, NoteKind, Phone, Reply, Request, Rights, Snapshot, Started,
+    UsageReport, Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::rules::{Run, RunState};
-use orchard_core::store::{JobState, JobSummary, Library, ReportItem, Selection, WaitFor};
+use orchard_core::store::{
+    JobState, JobSummary, Library, ReportItem, Selection, Settings, WaitFor,
+};
 use orchard_core::verify::{Depth, Problem, verify};
 use orchard_service::client::{Client, ClientError};
 use orchard_service::desktop::lasting_program;
@@ -194,8 +196,16 @@ enum Command {
     /// Back up a whole device, and look after its backups.
     #[command(subcommand)]
     Backup(BackupCommand),
-    /// List the phones that may connect, and what was sent and received.
-    Phones,
+    /// Phones that may connect. Without more it lists them, and what was sent and received.
+    Phones {
+        #[command(subcommand)]
+        change: Option<PhonesCommand>,
+    },
+    /// The settings of the window. Without more it lists them with their values.
+    Settings {
+        #[command(subcommand)]
+        change: Option<SettingsCommand>,
+    },
     /// Notes, tasks and links for or from phones, and what phones may do here for a while.
     /// Without more it lists them.
     Handoff {
@@ -303,6 +313,69 @@ enum MirrorCommand {
     },
     /// Every phone has to type a code again.
     Forget,
+}
+
+#[derive(Subcommand)]
+enum PhonesCommand {
+    /// Make a code, wait for a phone that uses it, and ask whether it may connect.
+    Pair {
+        /// What it may do, instead of everything but `without-asking`.
+        #[arg(long, value_delimiter = ',')]
+        may: Option<Vec<Right>>,
+        /// A phone that is known already and only gets a new key. Its old one ends.
+        #[arg(long, value_name = "PHONE")]
+        replaces: Option<String>,
+        /// Answer yes to the first phone with the code.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Change its name or what it may do.
+    Change {
+        phone: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        allow: Vec<Right>,
+        #[arg(long, value_delimiter = ',')]
+        deny: Vec<Right>,
+    },
+    /// End its access at once.
+    Remove { phone: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Right {
+    SendClipboard,
+    GetClipboard,
+    SendFiles,
+    GetFiles,
+    Notes,
+    /// Files from it are taken without a question.
+    WithoutAsking,
+}
+
+impl Right {
+    fn set(self, rights: &mut Rights, on: bool) {
+        *match self {
+            Self::SendClipboard => &mut rights.send_clipboard,
+            Self::GetClipboard => &mut rights.get_clipboard,
+            Self::SendFiles => &mut rights.send_files,
+            Self::GetFiles => &mut rights.get_files,
+            Self::Notes => &mut rights.notes,
+            Self::WithoutAsking => &mut rights.without_asking,
+        } = on;
+    }
+}
+
+#[derive(Subcommand)]
+enum SettingsCommand {
+    /// Change one, for example: orchard settings set backups.keep 5
+    Set {
+        /// As `orchard settings` lists it.
+        name: String,
+        /// `null` for none.
+        value: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -963,14 +1036,8 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
         Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
         Command::Mirror { change } => mirror(change, &mut client, json).await?,
         Command::Handoff { change } => handoff(change, &mut client, json).await?,
-        Command::Phones => {
-            let wireless = snapshot(&mut client).await?.wireless;
-            if json {
-                print_json(&wireless)?;
-            } else {
-                print!("{}", phones_text(&wireless));
-            }
-        }
+        Command::Phones { change } => phones(change, &mut client, json).await?,
+        Command::Settings { change } => settings(change, &mut client, json).await?,
         Command::Send {
             phone,
             notify,
@@ -1745,6 +1812,193 @@ async fn mirror(
     };
     client.call(request).await?;
     Ok(())
+}
+
+async fn phones(
+    change: Option<PhonesCommand>,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    let wireless = snapshot(client).await?.wireless;
+    let known = |phone: &str| chosen_phone(&wireless.phones, Some(phone)).cloned();
+    match change {
+        None if json => print_json(&wireless),
+        None => {
+            print!("{}", phones_text(&wireless));
+            Ok(())
+        }
+        Some(PhonesCommand::Pair { may, replaces, yes }) => {
+            let replaces = replaces.map(|phone| known(&phone)).transpose()?;
+            pair(may, replaces, yes, client, json).await
+        }
+        Some(PhonesCommand::Change {
+            phone,
+            name,
+            allow,
+            deny,
+        }) => {
+            let phone = known(&phone)?;
+            anyhow::ensure!(
+                !allow.iter().any(|right| deny.contains(right)),
+                "a right cannot be allowed and denied at once"
+            );
+            let mut rights = phone.rights;
+            for (list, on) in [(allow, true), (deny, false)] {
+                for right in list {
+                    right.set(&mut rights, on);
+                }
+            }
+            let request = Request::ChangePhone {
+                id: phone.id,
+                name: name.unwrap_or(phone.name),
+                rights,
+            };
+            control(client, request, json, "Changed.").await
+        }
+        Some(PhonesCommand::Remove { phone }) => {
+            let id = known(&phone)?.id;
+            let request = Request::RemovePhone { id };
+            control(client, request, json, "It has no access any more.").await
+        }
+    }
+}
+
+async fn pair(
+    may: Option<Vec<Right>>,
+    replaces: Option<Phone>,
+    yes: bool,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    anyhow::ensure!(
+        yes || std::io::stdin().is_terminal(),
+        "somebody has to answer in a terminal, or use --yes"
+    );
+    let mut rights = replaces.as_ref().map_or(
+        Rights {
+            send_clipboard: true,
+            get_clipboard: true,
+            send_files: true,
+            get_files: true,
+            without_asking: false,
+            notes: true,
+        },
+        |phone| phone.rights,
+    );
+    if let Some(may) = &may {
+        for right in <Right as clap::ValueEnum>::value_variants() {
+            right.set(&mut rights, may.contains(right));
+        }
+    }
+    let Reply::PairingCode { code, until } = client.call(Request::PairingCode).await? else {
+        anyhow::bail!(UNEXPECTED);
+    };
+    let WirelessState::On { address, .. } = snapshot(client).await?.wireless.state else {
+        anyhow::bail!("the connection for phones is not ready, see: orchard phones");
+    };
+    eprintln!(
+        "Address: {address}\nCode:    {code}\n\
+         The code works once, for five minutes. Type it on the phone in the shortcut that connects it.\n\
+         How to make that shortcut: Send & receive, “Connect a phone…”, or docs/shortcuts.md."
+    );
+    let asking = loop {
+        if let Some(asking) = snapshot(client).await?.wireless.request {
+            break asking;
+        }
+        anyhow::ensure!(
+            chrono::Utc::now().timestamp_millis() < until,
+            "no phone used the code in time"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let name = printable(&asking.name);
+    let accept = yes || {
+        eprint!(
+            "“{name}” at {} wants to connect. Allow it? [y/N] ",
+            asking.from
+        );
+        let answer = tokio::task::spawn_blocking(|| {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map(|_| line)
+        });
+        matches!(answer.await??.trim(), "y" | "Y" | "yes")
+    };
+    let request = Request::AnswerPhone {
+        request: asking.request,
+        rights: accept.then_some(rights),
+        replaces: replaces.map(|phone| phone.id).filter(|_| accept),
+    };
+    client.call(request).await?;
+    anyhow::ensure!(accept, "it was refused");
+    if json {
+        print_json(&serde_json::json!({ "paired": asking.name }))
+    } else {
+        println!("“{name}” may connect now.");
+        Ok(())
+    }
+}
+
+async fn settings(
+    change: Option<SettingsCommand>,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    let Reply::Settings(settings) = client.call(Request::Settings).await? else {
+        anyhow::bail!(UNEXPECTED);
+    };
+    match change {
+        None if json => print_json(&settings),
+        None => {
+            for (name, value) in setting_lines(&serde_json::to_value(&settings)?) {
+                println!("{name} = {}", printable(&value.to_string()));
+            }
+            Ok(())
+        }
+        Some(SettingsCommand::Set { name, value }) => {
+            let settings = with_setting(&settings, &name, &value)?;
+            let request = Request::SaveSettings { settings };
+            control(client, request, json, "Saved.").await
+        }
+    }
+}
+
+/// Every setting with its name, such as `backups.keep`. The way to a phone stays in one piece,
+/// because its parts only make sense together.
+fn setting_lines(value: &serde_json::Value) -> Vec<(String, &serde_json::Value)> {
+    let mut found = Vec::new();
+    for (name, value) in value.as_object().into_iter().flatten() {
+        if value.is_object() && value.get("kind").is_none() {
+            let inner = setting_lines(value).into_iter();
+            found.extend(inner.map(|(rest, value)| (format!("{name}.{rest}"), value)));
+        } else {
+            found.push((name.clone(), value));
+        }
+    }
+    found
+}
+
+fn with_setting(settings: &Settings, name: &str, text: &str) -> anyhow::Result<Settings> {
+    let before = serde_json::to_value(settings)?;
+    anyhow::ensure!(
+        setting_lines(&before)
+            .iter()
+            .any(|(known, _)| known == name),
+        "there is no such setting, see: orchard settings"
+    );
+    let place = format!("/{}", name.replace('.', "/"));
+    // A folder can be called `5`, and a number is no text.
+    let as_json = serde_json::from_str(text).ok();
+    for value in as_json.into_iter().chain([text.into()]) {
+        let mut after = before.clone();
+        if let Some(found) = after.pointer_mut(&place) {
+            *found = value;
+        }
+        if let Ok(settings) = serde_json::from_value(after) {
+            return Ok(settings);
+        }
+    }
+    anyhow::bail!("this value does not fit {name}")
 }
 
 async fn handoff(
@@ -3073,5 +3327,37 @@ mod tests {
     fn ordinary_text_is_left_alone() {
         let json = json_line(&vec![clip("Grüße 👋")]).unwrap();
         assert!(json.contains("Grüße 👋"), "{json}");
+    }
+
+    #[test]
+    fn settings_are_changed_by_their_names_and_only_to_what_fits() {
+        let old = Settings::default();
+        let value = serde_json::to_value(&old).unwrap();
+        let names: Vec<String> = setting_lines(&value).into_iter().map(|(n, _)| n).collect();
+        for name in [
+            "theme",
+            "backups.keep",
+            "wireless.route",
+            "desktop.lock_after",
+        ] {
+            assert!(names.iter().any(|known| known == name), "{names:?}");
+        }
+        let set = |name, text| with_setting(&old, name, text);
+        assert_eq!(set("backups.keep", "5").unwrap().backups.keep, Some(5));
+        assert_eq!(set("backups.keep", "null").unwrap().backups.keep, None);
+        assert_ne!(set("theme", "dark").unwrap(), old);
+        let folder = set("wireless.folder", "5").unwrap().wireless.folder;
+        assert_eq!(folder.as_deref(), Some("5"));
+        let own = r#"{"kind":"own","host":"a.example","certificate":"/c","key":"/k"}"#;
+        assert_ne!(set("wireless.route", own).unwrap(), old);
+        for (name, text) in [
+            ("backups", "{}"),
+            ("backups.kept", "5"),
+            ("backups.keep", "many"),
+            ("backups.keep", "-1"),
+            ("wireless.on", "5"),
+        ] {
+            assert!(set(name, text).is_err(), "{name} {text}");
+        }
     }
 }
