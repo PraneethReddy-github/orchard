@@ -11,6 +11,7 @@ Only `podman` and `git` are needed. Everything else is in a container with fixed
     tools/mirror/check          # the real receiver without a network, after tools/ui/check
     tools/package/build         # DEB, RPM and AppImage in artifacts/packages
     tools/measure               # start, idle, a large library and speed of optimized programs
+    tools/package/flatpak       # a Flatpak from those programs, also started in a container
     tools/package/check         # installs, runs, upgrades and removes them in clean containers
 
 ## Measured
@@ -20,10 +21,10 @@ service starts in under a second and uses 0.1 % of a processor and 4 MB of its o
 Importing 1500 small files and 2 GiB of videos, each flushed, read back and compared, took 60 seconds
 and at most 24 MB of memory. A real iPhone with 1153 files and 5.4 GB took 4 minutes over USB 2.
 
-`tools/dev/run cargo audit` is not part of the checks. A look at the public list of advisories on
-23 December 2026 found one for a library in the programs: `rsa`, RUSTSEC-2023-0071. Orchard uses it only to make
-keys for pairing over the cable, not where somebody could measure times from outside. A few other
-libraries are listed as unmaintained.
+The public list of advisories is not part of the checks. On 23 December 2026 it had one for a library
+in the programs: `rsa`, RUSTSEC-2023-0071. Orchard uses it only to make keys for pairing over the
+cable, not where somebody could measure times from outside. A few other libraries are listed as
+unmaintained.
 
 No test touches the desktop, the clipboard or a device of the computer it runs on.
 

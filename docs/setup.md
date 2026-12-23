@@ -2,7 +2,7 @@
 
 ## Install
 
-Debian 13, Parrot OS 7, Ubuntu 24.10 and later:
+Debian 13, Parrot OS 7, Ubuntu 25.04 and later:
 
     sudo apt install ./orchard_VERSION_amd64.deb
 
@@ -18,6 +18,10 @@ Without installing anything:
 The AppImage needs `usbmuxd` from the system. It holds all three programs:
 `Orchard….AppImage --command health` is the same as `orchard health`, and `--service` starts only
 the background service.
+
+As a Flatpak, which brings its own libraries but can do less, see [Compatibility](compatibility.md):
+
+    flatpak install --user ./Orchard-VERSION-x86_64.flatpak
 
 Compare the file with `SHA256SUMS` before you install it.
 

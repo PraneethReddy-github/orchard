@@ -35,6 +35,11 @@ desktop where the window was used.
 64-bit Intel and AMD with glibc 2.41 or later: Debian 13, Parrot OS 7, Ubuntu 25.04, Fedora 42. The
 AppImage has the same limit.
 
+The Flatpak runs on other systems too, but is closed in: it does not start with the session by itself,
+adds nothing to file managers, cannot mount devices, show the screen of a phone or run add-ons, and
+does not find `ffmpeg` and `heif-dec` of the system. It has been started only in a container, without a
+device.
+
 ## With and without a network
 
 | Works offline over the cable | Needs a network |

@@ -1,5 +1,6 @@
 //! XDG locations, always created private to the current user.
 
+use std::ffi::OsString;
 use std::fs::{DirBuilder, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -20,6 +21,14 @@ pub struct Paths {
     pub shared: PathBuf,
     /// Files from phones go here unless the user chooses another folder.
     pub received: PathBuf,
+}
+
+/// A Flatpak has a folder of its own in every start, and one that all its starts share.
+fn shared_runtime(runtime: PathBuf, flatpak: Option<OsString>) -> PathBuf {
+    match flatpak {
+        Some(id) => runtime.join("app").join(id),
+        None => runtime,
+    }
 }
 
 impl Paths {
@@ -43,7 +52,7 @@ impl Paths {
             cache: absolute("XDG_CACHE_HOME")
                 .unwrap_or_else(|| home.join(".cache"))
                 .join(SLUG),
-            runtime: runtime.join(SLUG),
+            runtime: shared_runtime(runtime, std::env::var_os("FLATPAK_ID")).join(SLUG),
             received: usual_folder(&home, &config),
             autostart: config.join("autostart"),
             units: config.join("systemd/user"),
@@ -153,5 +162,15 @@ mod tests {
         assert_eq!(usual(line), home.join("Hämtat/Orchard"));
         let line = "XDG_DOWNLOAD_DIR=\"/data/new\"";
         assert_eq!(usual(line), Path::new("/data/new/Orchard"));
+    }
+
+    #[test]
+    fn every_start_of_a_flatpak_meets_the_same_service() {
+        let runtime = PathBuf::from("/run/user/1000");
+        assert_eq!(shared_runtime(runtime.clone(), None), runtime);
+        assert_eq!(
+            shared_runtime(runtime, Some("local.orchard.Orchard".into())),
+            PathBuf::from("/run/user/1000/app/local.orchard.Orchard")
+        );
     }
 }

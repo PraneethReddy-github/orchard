@@ -38,6 +38,8 @@ part_deb() {
     desktop-file-validate /usr/share/applications/local.orchard.Orchard.desktop
     for file in /usr/bin/orchard*; do ldd "$file" | grep "not found" && exit 1; done
     smoke orchard-desktop orchard '"$version"' /out/deb.png
+    # Made-up devices are for tests only.
+    ! orchardd --simulate /dev/null 2> /tmp/refused; grep -q "unexpected argument" /tmp/refused
     # The same data after an upgrade, with a version that is a little higher.
     before=$(stat -c %i /home/person/.local/share/orchard/orchard.db)
     dpkg-deb -R /packages/orchard_'"$version"'_amd64.deb /tmp/next

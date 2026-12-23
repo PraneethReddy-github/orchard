@@ -1,0 +1,44 @@
+#!/bin/sh
+# Builds a Flatpak from what tools/package/build made, installs it in a container that is thrown
+# away and starts it there. The first run downloads about 1 GB of the GNOME runtime.
+# The container may do more than usual, because Flatpak makes a container of its own inside.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/orchard-dev/flatpak
+mkdir -p "$cache" "$root/artifacts/packages" "$root/artifacts/package-screens"
+[ -x "$root/target/app/root/usr/bin/orchard-desktop" ] || { echo "run tools/package/build first" >&2; exit 1; }
+exec podman run --rm --init --cap-add all --security-opt unmask=ALL --security-opt seccomp=unconfined \
+  --security-opt label=disable --device /dev/fuse -v "$root:/work:ro" -v "$cache:/cache" \
+  -v "$root/artifacts:/artifacts" -e VERSION="$version" docker.io/library/debian:trixie-slim sh -euc '
+  export DEBIAN_FRONTEND=noninteractive HOME=/cache/home XDG_DATA_HOME=/cache/data XDG_RUNTIME_DIR=/tmp/run
+  mkdir -p "$HOME"; mkdir -m 700 "$XDG_RUNTIME_DIR"
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends flatpak flatpak-builder ca-certificates dbus-daemon \
+    elfutils librsvg2-common xvfb xdotool imagemagick > /tmp/apt 2>&1 || { tail /tmp/apt; exit 1; }
+  flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  # The server is slow now and then. What arrived is kept.
+  for _ in 1 2 3; do
+    flatpak --user install -y --noninteractive flathub org.gnome.Sdk/x86_64/51 org.gnome.Platform/x86_64/51 && break
+  done
+  mkdir /tmp/build && cd /tmp/build
+  dbus-run-session flatpak-builder --user --force-clean --disable-rofiles-fuse --state-dir=/tmp/build/state \
+    --repo=repo app /work/tools/package/local.orchard.Orchard.yml > /tmp/log 2>&1 || { tail -n 20 /tmp/log; exit 1; }
+  flatpak build-bundle repo orchard.flatpak local.orchard.Orchard
+  flatpak --user install -y --noninteractive --reinstall ./orchard.flatpak
+  # Not the settings of the run before.
+  rm -rf "$HOME/.var/app/local.orchard.Orchard"
+  Xvfb :9 -nolisten tcp > /dev/null 2>&1 &
+  export DISPLAY=:9
+  sleep 2
+  dbus-run-session flatpak run local.orchard.Orchard > /tmp/window.log 2>&1 &
+  for _ in $(seq 60); do
+    flatpak run --command=orchard local.orchard.Orchard --json health > /tmp/health 2>/dev/null && break
+    sleep 0.5
+  done
+  grep -q "\"version\": *\"$VERSION\"" /tmp/health || { cat /tmp/window.log; echo "no answer"; exit 1; }
+  sleep 3
+  xdotool search --name "^Orchard$" > /dev/null || { cat /tmp/window.log; echo "no window"; exit 1; }
+  import -window root /artifacts/package-screens/flatpak.png
+  cp orchard.flatpak "/artifacts/packages/Orchard-$VERSION-x86_64.flatpak"
+  echo "ok    flatpak"'
