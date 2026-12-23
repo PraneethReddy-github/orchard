@@ -5,7 +5,17 @@
 export type Step = string | { when: string; then: Step[]; otherwise?: Step[] }
 
 export interface Recipe {
-  id: 'orchard' | 'pair' | 'send' | 'get' | 'files' | 'fetch'
+  id:
+    | 'orchard'
+    | 'pair'
+    | 'send'
+    | 'get'
+    | 'files'
+    | 'fetch'
+    | 'share'
+    | 'notes'
+    | 'control'
+    | 'status'
   name: string
   steps: Step[]
 }
@@ -149,6 +159,84 @@ export function recipes(address: string): Recipe[] {
           ],
         },
         'Show Notification: Nothing more is waiting',
+      ],
+    },
+    {
+      id: 'share',
+      name: 'Share to Linux',
+      steps: [
+        'Shortcut details: turn on Show in Share Sheet, and receive URLs, Safari web pages and Text. If there is no input: Ask For Text',
+        ...start,
+        'Get Type: Shortcut Input',
+        {
+          when: 'If: Type is URL or Type is Safari web page',
+          then: [
+            'Get URLs from Input: Shortcut Input',
+            'Get Item from List: First Item from URLs',
+            `Get Contents of URL: Orchard ▸ address, followed by /v1/notes. Method: POST. ${key}. Request Body: JSON with a Text “url” = Item from List`,
+          ],
+          otherwise: [
+            'Choose from Menu: with the choices Note and Task',
+            'Under Note: Number: 0',
+            'Under Task: Number: 1',
+            `After the menu: Get Contents of URL: Orchard ▸ address, followed by /v1/notes. Method: POST. ${key}. Request Body: JSON with a Text “text” = Shortcut Input and a Boolean “task” = Menu Result`,
+          ],
+        },
+        'Set Variable: name it Answer, value If Result',
+        orMessage(['Show Notification: The computer has it']),
+      ],
+    },
+    {
+      id: 'notes',
+      name: 'Get Notes from Linux',
+      steps: [
+        ...start,
+        `Get Contents of URL: Orchard ▸ address, followed by /v1/notes. ${key}`,
+        'Set Variable: name it Answer, value Contents of URL',
+        orMessage([]),
+        {
+          when: 'Repeat with Each: Answer ▸ items',
+          then: [
+            'Set Variable: name it Item, value Repeat Item',
+            { when: 'If: Item ▸ kind is task', then: ['Add New Reminder: Item ▸ text'] },
+            { when: 'If: Item ▸ kind is text', then: ['Create Note: Item ▸ text'] },
+            {
+              when: 'If: Item ▸ kind is link',
+              then: [
+                'Choose from Menu: Item ▸ text as the prompt, with the choices Open and Not now',
+                'Under Open: Open URLs: Item ▸ text',
+              ],
+            },
+            `Get Contents of URL: Orchard ▸ address, followed by /v1/notes/, Item ▸ id and /done. Method: POST. ${key}`,
+          ],
+        },
+        'Show Notification: Nothing more is waiting',
+      ],
+    },
+    {
+      id: 'control',
+      name: 'Control Linux',
+      steps: [
+        ...start,
+        'List: play, pause, next track, previous track, louder, quieter, mute, next slide, previous slide, picture of the screen. Keep only what you need, written exactly like this',
+        'Choose from List: List',
+        'Set Variable: name it Wanted, value Chosen Item',
+        `Get Contents of URL: Orchard ▸ address, followed by /v1/control. ${key}`,
+        'Set Variable: name it Answer, value Contents of URL',
+        orMessage([]),
+        `Get Contents of URL: Orchard ▸ address, followed by /v1/control. Method: POST. ${key}. Request Body: JSON with a Text “action” = Wanted and a Text “ticket” = Answer ▸ ticket`,
+        'Set Variable: name it Answer, value Contents of URL',
+        orMessage(['Show Notification: Answer ▸ result']),
+      ],
+    },
+    {
+      id: 'status',
+      name: 'Linux Status',
+      steps: [
+        ...start,
+        `Get Contents of URL: Orchard ▸ address, followed by /v1/status. ${key}`,
+        'Set Variable: name it Answer, value Contents of URL',
+        orMessage(['Show Result: Answer ▸ text']),
       ],
     },
   ]

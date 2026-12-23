@@ -1,4 +1,5 @@
 import { WarningIcon } from '@phosphor-icons/react'
+import type { RememberedDevice } from '../bindings/RememberedDevice'
 import { useEffect, useRef, useState } from 'react'
 import type { ClipboardSettings } from '../bindings/ClipboardSettings'
 import type { ClipboardState } from '../bindings/ClipboardState'
@@ -29,6 +30,7 @@ export function SettingsPage(props: {
   error: SettingsState['error']
   clipboard: ClipboardState
   lock: Lock
+  devices: RememberedDevice[]
   onSave: SettingsState['save']
 }) {
   const { settings, error, onSave } = props
@@ -92,6 +94,13 @@ export function SettingsPage(props: {
           <DesktopFields
             settings={settings.desktop}
             state={props.desktop}
+            onSave={(desktop) => {
+              onSave({ ...settings, desktop })
+            }}
+          />
+          <LockWithFields
+            settings={settings.desktop}
+            devices={props.devices}
             onSave={(desktop) => {
               onSave({ ...settings, desktop })
             }}
@@ -192,6 +201,53 @@ function DesktopFields(props: {
           )}
         </div>
       ))}
+    </fieldset>
+  )
+}
+
+function LockWithFields(props: {
+  settings: DesktopSettings
+  devices: RememberedDevice[]
+  onSave: (settings: DesktopSettings) => void
+}) {
+  const { settings, devices, onSave } = props
+  return (
+    <fieldset className="stacked">
+      <legend>{t('lockwith.title')}</legend>
+      <label>
+        {t('lockwith.device')}{' '}
+        <select
+          value={settings.lock_with ?? ''}
+          onChange={(event) => {
+            onSave({ ...settings, lock_with: event.target.value || null })
+          }}
+        >
+          <option value="">{t('lockwith.none')}</option>
+          {devices.map((device) => (
+            <option key={device.udid} value={device.udid}>
+              {device.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {settings.lock_with !== null && (
+        <label>
+          {t('lockwith.after')}{' '}
+          <select
+            value={settings.lock_after}
+            onChange={(event) => {
+              onSave({ ...settings, lock_after: Number(event.target.value) })
+            }}
+          >
+            {[10, 30, 60, 300].map((seconds) => (
+              <option key={seconds} value={seconds}>
+                {duration(seconds)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <p className="quiet">{t('lockwith.help')}</p>
     </fieldset>
   )
 }

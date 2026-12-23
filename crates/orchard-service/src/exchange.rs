@@ -16,19 +16,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use orchard_core::clips::ClipBody;
 use orchard_core::protocol::{
-    ErrorCode, ExchangeState, Exchanged, Failure, Phone, PhoneRequest, Rights, SharedClipboard,
-    Wireless, WirelessState,
+    ErrorCode, ExchangeState, Exchanged, Failure, Grant, NoteKind, Phone, PhoneRequest, Rights,
+    SharedClipboard, Wireless, WirelessState,
 };
 use orchard_core::store::{Store, StoreError};
 use orchard_gateway::{
-    Backend, BackendError, Bytes, Clip, Device, Download, ImageFormat, OfferFile, OfferState,
-    OutboxItem, Pairing, Scope, Sink, TokenHash, Upload,
+    Action, Backend, BackendError, Bytes, Clip, Device, Download, ImageFormat, NoteKind as OutKind,
+    OfferFile, OfferState, OutNote, OutboxItem, Pairing, Scope, Sink, TokenHash, Upload,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::{oneshot, watch};
 
+use crate::controls::{Controls, summary};
 use crate::hub::{Hub, lock, now, storage};
+use crate::notes::Notes;
 use crate::pack::pack;
 use crate::pasteboard::Pasteboard;
 
@@ -44,6 +46,7 @@ const KEPT: i64 = 7 * DAY;
 const AGAIN: i64 = 60_000;
 const ONCE: i64 = 10 * 60_000;
 const LONGEST_SHARE: u32 = 8 * 60;
+const LONGEST_CONTROL: u32 = 8 * 60;
 /// Left free on the drive that receives files.
 const RESERVE: u64 = 1 << 30;
 const MAX_PHONES: usize = 16;
@@ -65,6 +68,8 @@ pub struct Exchange {
     store: Arc<Mutex<Store>>,
     pasteboard: Arc<Pasteboard>,
     pub(crate) pairing: Pairing,
+    pub notes: Arc<Notes>,
+    pub controls: Arc<Controls>,
     /// Used unless the settings name another folder.
     folder: PathBuf,
     /// Holds only packed folders that wait for a phone.
@@ -159,6 +164,8 @@ impl Exchange {
             let store = lock(&store);
             (store.phones()?, store.exchanges::<Record>()?)
         };
+        let notes = Notes::new(hub.clone(), store.clone())?;
+        let controls = Controls::new(hub.clone(), "wpctl".into());
         let ids = phones.iter().map(|(phone, _)| phone.id.clone()).collect();
         let phones = phones
             .into_iter()
@@ -169,6 +176,8 @@ impl Exchange {
             store,
             pasteboard,
             pairing: Pairing::default(),
+            notes,
+            controls,
             folder,
             outgoing,
             packing: Mutex::default(),
@@ -277,6 +286,9 @@ impl Exchange {
             present.remove(id);
         });
         self.publish();
+        self.notes.forget_phone(id);
+        self.controls.refuse(id);
+        self.rest();
         self.drop_packed();
         lock(&self.store).remove_phone(id).map_err(storage)
     }
@@ -288,6 +300,103 @@ impl Exchange {
         });
         self.publish();
         Ok(())
+    }
+
+    /// Lets a phone do more for a while. Pairing never gives this.
+    pub fn allow_control(
+        &self,
+        id: &str,
+        grant: Grant,
+        minutes: Option<u32>,
+    ) -> Result<(), Failure> {
+        let minutes = minutes.filter(|m| *m > 0);
+        let until = minutes.map(|m| now() + i64::from(m.min(LONGEST_CONTROL)) * 60_000);
+        {
+            let mut inner = lock(&self.inner);
+            let phone = inner.phones.iter_mut().find(|(phone, _)| phone.id == id);
+            let (phone, token) = phone.ok_or_else(unknown)?;
+            let before = phone.clone();
+            match grant {
+                Grant::Actions => phone.control = until,
+                Grant::Summary => phone.summary = until,
+            }
+            let saved = lock(&self.store).save_phone(phone, token.as_bytes());
+            if let Err(error) = saved {
+                // Taking it away works for now even if it cannot be written.
+                if until.is_some() {
+                    *phone = before;
+                }
+                return Err(storage(error));
+            }
+        }
+        self.publish();
+        if grant == Grant::Actions && until.is_none() {
+            self.controls.refuse(id);
+            self.rest();
+        }
+        Ok(())
+    }
+
+    fn may_control(&self, id: &str) -> bool {
+        let inner = lock(&self.inner);
+        let phone = inner.phones.iter().find(|(phone, _)| phone.id == id);
+        phone.is_some_and(|(phone, _)| phone.control.is_some_and(|until| until > now()))
+    }
+
+    /// Gives the permission to press keys back once nobody may use it.
+    fn rest(&self) {
+        let time = now();
+        let is_used = |(phone, _): &(Phone, TokenHash)| phone.control.is_some_and(|u| u > time);
+        let is_needed = lock(&self.inner).phones.iter().any(is_used);
+        if !is_needed && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let controls = self.controls.clone();
+            runtime.spawn(async move { controls.rest().await });
+        }
+    }
+
+    pub fn send_note(&self, phone: &str, kind: NoteKind, text: &str) -> Result<(), Failure> {
+        self.may_note(phone)?;
+        self.notes.add(phone, false, kind, text)
+    }
+
+    fn may_note(&self, phone: &str) -> Result<(), Failure> {
+        let inner = lock(&self.inner);
+        let phone = inner.phones.iter().find(|(p, _)| p.id == phone);
+        let (phone, _) = phone.ok_or_else(unknown)?;
+        if phone.rights.notes {
+            Ok(())
+        } else {
+            Err(refused("This phone may not exchange notes."))
+        }
+    }
+
+    /// Moves a picture of the screen to what waits for a phone.
+    fn send_picture(&self, phone: &str, picture: &Path) -> Result<(), Failure> {
+        let done = self.may_add(phone, 1).and_then(|()| {
+            let _turn = lock(&self.packing);
+            let id = uuid::Uuid::new_v4().simple();
+            let to = self.outgoing.join(format!("{id}.png"));
+            let copied = DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.outgoing)
+                .and_then(|()| std::fs::copy(picture, &to));
+            copied.map_err(|error| refused(&format!("The picture has no place: {error}.")))?;
+            let time = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+            let file = File {
+                name: format!("Screen {time}.png"),
+                ..to_send(&to)?
+            };
+            let added = now();
+            self.add(record(phone, false, vec![file], added, added + LIFETIME))
+        });
+        // The desktop made it only for this.
+        if let Err(error) = std::fs::remove_file(picture) {
+            tracing::warn!(%error, "a picture of the screen stays where the desktop put it");
+        }
+        self.publish();
+        self.drop_packed();
+        done
     }
 
     pub fn share_clip(&self, id: i64) -> Result<(), Failure> {
@@ -455,6 +564,12 @@ impl Exchange {
     /// Ends what is over. Called about once a minute.
     pub(crate) fn tidy(&self) {
         let time = now();
+        for (phone, _) in &mut lock(&self.inner).phones {
+            phone.control.take_if(|until| *until <= time);
+            phone.summary.take_if(|until| *until <= time);
+        }
+        self.rest();
+        self.notes.tidy();
         let mut ended = Vec::new();
         let mut old = Vec::new();
         {
@@ -731,6 +846,7 @@ fn failed(what: &str, error: &dyn std::fmt::Display) -> BackendError {
 
 fn scopes(rights: Rights) -> Vec<Scope> {
     [
+        (rights.notes, Scope::Notes),
         (rights.send_clipboard, Scope::ClipboardSend),
         (rights.get_clipboard, Scope::ClipboardGet),
         (rights.send_files, Scope::FilesSend),
@@ -765,10 +881,14 @@ impl Backend for Door {
         let (device, seen) = {
             let mut inner = lock(&self.0.inner);
             let (phone, _) = inner.phones.iter_mut().find(|(_, known)| known == token)?;
+            let mut scopes = scopes(phone.rights);
+            let lasts = |until: Option<i64>| until.is_some_and(|until| until > time);
+            scopes.extend(lasts(phone.control).then_some(Scope::Control));
+            scopes.extend(lasts(phone.summary).then_some(Scope::Status));
             let device = Device {
                 id: phone.id.clone(),
                 name: phone.name.clone(),
-                scopes: scopes(phone.rights),
+                scopes,
             };
             let is_news = phone.seen.is_none_or(|seen| time - seen >= 60_000);
             let seen = is_news.then(|| {
@@ -849,9 +969,12 @@ impl Backend for Door {
                 send_files: scopes.contains(&Scope::FilesSend),
                 get_files: scopes.contains(&Scope::FilesGet),
                 without_asking: false,
+                notes: scopes.contains(&Scope::Notes),
             },
             added: now(),
             seen: None,
+            control: None,
+            summary: None,
         };
         let device = Device {
             id: phone.id.clone(),
@@ -869,6 +992,103 @@ impl Backend for Door {
             lock(&exchange.inner).phones.push((phone, token));
             exchange.publish();
             Ok(device)
+        })
+        .await
+    }
+
+    async fn note_in(
+        &self,
+        device: &Device,
+        kind: OutKind,
+        text: String,
+    ) -> Result<(), BackendError> {
+        let (exchange, id) = (self.0.clone(), device.id.clone());
+        blocking(move || {
+            // Its access may have ended while the text was on its way.
+            exchange.may_note(&id).map_err(|_| BackendError::NotFound)?;
+            let kind = match kind {
+                OutKind::Text => NoteKind::Text,
+                OutKind::Task => NoteKind::Task,
+                OutKind::Link => NoteKind::Link,
+            };
+            exchange.notes.add(&id, true, kind, &text).map_err(|error| {
+                if error.code == ErrorCode::BadRequest {
+                    BackendError::Refused("Too many notes wait at the computer.")
+                } else {
+                    BackendError::Failed
+                }
+            })
+        })
+        .await
+    }
+
+    async fn notes_out(&self, device: &Device) -> Result<Vec<OutNote>, BackendError> {
+        let waiting = self.0.notes.waiting(&device.id).into_iter();
+        let waiting = waiting.map(|note| OutNote {
+            id: note.id,
+            kind: match note.kind {
+                NoteKind::Text => OutKind::Text,
+                NoteKind::Task => OutKind::Task,
+                NoteKind::Link => OutKind::Link,
+            },
+            text: note.text,
+        });
+        Ok(waiting.collect())
+    }
+
+    async fn note_taken(&self, device: &Device, note: &str) -> Result<(), BackendError> {
+        let (exchange, device, note) = (self.0.clone(), device.id.clone(), note.to_owned());
+        blocking(move || {
+            let done = exchange.notes.finish(&note, Some(&device));
+            done.map_err(|error| match error.code {
+                ErrorCode::BadRequest => BackendError::NotFound,
+                _ => BackendError::Failed,
+            })
+        })
+        .await
+    }
+
+    async fn control(&self, device: &Device, action: Action) -> Result<String, BackendError> {
+        let exchange = &self.0;
+        let controls = &exchange.controls;
+        let may = || exchange.may_control(&device.id);
+        let work = async {
+            controls.check_unlocked().await?;
+            // Both take a moment, and it may have been taken away meanwhile.
+            if !may() {
+                return Err(BackendError::Refused("This was not allowed any more."));
+            }
+            if action != Action::Screenshot {
+                return controls.act(action, &may).await.map(str::to_owned);
+            }
+            if exchange.may_get_files(&device.id).is_err() {
+                return Err(BackendError::Refused(
+                    "Let this phone fetch files first. That is how it gets the picture.",
+                ));
+            }
+            let picture = controls.screenshot(&device.id).await?;
+            let (own, id) = (exchange.clone(), device.id.clone());
+            blocking(move || {
+                if !own.may_control(&id) {
+                    let _ = std::fs::remove_file(&picture);
+                    return Err(BackendError::Refused("This was not allowed any more."));
+                }
+                let sent = own.send_picture(&id, &picture);
+                sent.map_err(|error| failed("the picture of the screen", &error.message))
+            })
+            .await?;
+            Ok("The picture is ready. Run Get Files from Linux.".to_owned())
+        };
+        let done = work.await;
+        controls.note(&device.id, action, &done);
+        done
+    }
+
+    async fn resources(&self, _: &Device) -> Result<Vec<String>, BackendError> {
+        blocking(|| {
+            let home = std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from);
+            let power = Path::new("/sys/class/power_supply");
+            Ok(summary(Path::new("/proc"), power, &home))
         })
         .await
     }

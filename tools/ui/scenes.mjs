@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import https from "node:https";
-import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { chmod, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { phone, tablet } from "./devices.mjs";
@@ -1027,13 +1028,112 @@ const scenes = {
     assert.match(stderr.toString(), /only files on this computer/);
     const [entry] = await readdir(join(app.home, "data/kio/servicemenus"));
     assert.match(entry, /\.desktop$/);
+    await app.click("Send & receive");
+    const url = "https://recipes.example/plum-cake";
+    await phone("POST", "notes", { url });
+    await app.sees(url);
+    const note = ["handoff", "note", "--task", "Water the plants"];
+    assert.equal((await app.cli(...note)).code, 0);
+    await app.sees("waits for “Get Notes from Linux”");
+    const { items: notes } = await phone("GET", "notes");
+    assert.deepEqual(
+      notes.map(({ kind, text }) => [kind, text]),
+      [["task", "Water the plants"]],
+    );
+    await phone("POST", `notes/${notes[0].id}/done`);
+    await app.sees("on the phone");
+    assert.match((await phone("GET", "control")).message, /not allowed/);
+    await app.run(`document.querySelector('.phone summary').click()`);
+    await app.click("For 1 hour");
+    await app.sees("Allowed until");
+    const { ticket } = await phone("GET", "control");
+    // Nothing here tells whether the screen is locked, so nothing may happen.
+    const did = await phone("POST", "control", { action: "louder", ticket });
+    assert.match(did.message, /does not say whether it is locked/);
+    await app.sees("What phones did here");
+    await app.shoot("handoff-1366-light");
+    await app.click("Open…");
+    await app.sees("Open a page of recipes.example?");
+    await app.shoot("handoff-link-1366-light");
+    await app.run(`document.querySelector("dialog[open] button").click()`);
+    assert.equal((await app.cli("handoff", "stop")).code, 0);
+    await app.run(`document.querySelector('.phone summary').click()`);
+    await app.click("Settings");
     await app.click("Dark");
     await app.click("Send & receive");
     // Another setting was saved by the window, and the route was not touched.
     const kept = (await app.request("settings")).data.wireless.route;
     assert.deepEqual(kept, route);
-    await app.run(`document.querySelector('.phone summary').click()`);
+    await app.run(`document.querySelectorAll('.phone summary')[1].click()`);
     await app.shoot("phones-1366-dark");
+  },
+
+  async mirror({ start }) {
+    // A receiver that says what the real one says, when its files tell it to.
+    const receiver = `#!/bin/sh
+[ "$1" = -v ] && { echo "UxPlay version $(cat "$0.version"); for help"; exit; }
+echo "$*" > "$0.arguments"; echo $$ > "$0.pid"
+echo "Initialized server socket(s)"
+while sleep 0.1; do
+  [ -s "$0.say" ] && cat "$0.say" && : > "$0.say"
+  [ -e "$0.crash" ] && exit 1
+done
+`;
+    const files = { receiver, "receiver.version": "1.67" };
+    const app = await start({
+      devices: [],
+      size: small,
+      files,
+      env: (home) => ({
+        ORCHARD_UXPLAY: join(home, "receiver"),
+        ORCHARD_ANNOUNCER: join(home, "announcer"),
+      }),
+    });
+    const at = (name) => join(app.home, `receiver.${name}`);
+    await chmod(join(app.home, "receiver"), 0o755);
+    const announcer = createServer().listen(join(app.home, "announcer"));
+    await app.click("Send & receive");
+    await app.sees("Phones do not see this computer");
+    await app.click("Make visible");
+    await app.sees("cannot ask for a code");
+    await app.run(`document.querySelector('.mirror').scrollIntoView()`);
+    await app.shoot("mirror-old-1366-light");
+    await writeFile(at("version"), "1.71");
+    // Another program has one of the ports.
+    const other = createServer().listen(7101);
+    await app.click("Make visible");
+    await app.sees("Another program uses the ports");
+    other.close();
+    await app.click("Make visible");
+    await app.sees("see “Orchard”");
+    const said = await readFile(at("arguments"), "utf8");
+    assert.match(said, /^-n Orchard -nh -pin -reg \S+ -key \S+ -p 7100 /);
+    const name =
+      "connection request from Mara’s iPhone (iPhone17,1) with deviceID = A";
+    const pin = '*** CLIENT MUST NOW ENTER PIN = "0427" AS AIRPLAY PASSWORD';
+    await writeFile(at("say"), `${name}\n${pin}\n`);
+    await app.sees("0427");
+    assert.match((await app.cli("mirror")).out, /0427/);
+    await app.run(`document.querySelector('.mirror summary').click()`);
+    await app.run(`document.querySelector('.mirror').scrollIntoView()`);
+    await app.shoot("mirror-code-1366-light");
+    await writeFile(at("say"), "Begin streaming to GStreamer video pipeline\n");
+    await app.sees("Mara’s iPhone shows its screen");
+    await writeFile(at("say"), "Open connections: 0\n");
+    await app.sees("see “Orchard”");
+    // It comes back after an accident, and only what was started here is stopped.
+    const first = await readFile(at("pid"), "utf8");
+    await writeFile(at("crash"), "");
+    await app.sees("The receiver ended by itself");
+    await rm(at("crash"));
+    await app.click("Make visible");
+    await app.sees("see “Orchard”");
+    const second = await readFile(at("pid"), "utf8");
+    assert.notEqual(first, second);
+    await app.click("Stop");
+    await app.sees("Phones do not see this computer");
+    assert.throws(() => process.kill(Number(second), 0));
+    announcer.close();
   },
 
   async desktop({ start }) {

@@ -20,6 +20,7 @@ use tokio::sync::Semaphore;
 
 use crate::backend::{Backend, BackendError, Device, Scope, TokenHash};
 use crate::config::Limits;
+use crate::handoff::{self, Tickets};
 use crate::limiter::Addresses;
 use crate::pairing::Pairing;
 use crate::replay::Replays;
@@ -32,6 +33,7 @@ pub struct Shared {
     pub limits: Limits,
     pub addresses: Arc<Addresses>,
     pub replays: Replays,
+    pub tickets: Tickets,
     /// Image bodies being held in memory, across all requests.
     pub images: Semaphore,
 }
@@ -139,6 +141,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(files::download).delete(files::decline),
         )
         .route("/v1/outbox/{item}/saved", post(files::saved))
+        .route("/v1/notes", get(handoff::list).post(handoff::add))
+        .route("/v1/notes/{note}/done", post(handoff::done))
+        .route("/v1/control", get(handoff::ticket).post(handoff::control))
+        .route("/v1/status", get(handoff::resources))
         .route_layer(from_fn_with_state(shared.clone(), authenticate));
     Router::new()
         .route("/v1/pair", post(pair::pair))

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Starts and stops the real receiver through the service, in a container without a network.
+# No phone takes part. Needs the programs that tools/ui/check builds.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+"$root/tools/dev/run" true
+image=localhost/orchard-dev:$(sha256sum "$root/tools/dev/Containerfile" | cut -c1-12)
+exec podman run --rm --init --network none --security-opt label=disable \
+  -v "$root/target/ui/debug:/programs:ro" "$image" sh -euc '
+  mkdir -p /run/dbus /tmp/home /tmp/run
+  chmod 700 /tmp/run
+  dbus-daemon --system --fork
+  sed -i "s/^#allow-interfaces.*/allow-interfaces=lo/" /etc/avahi/avahi-daemon.conf
+  avahi-daemon --no-drop-root --no-rlimits -D
+  export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run DISPLAY=:7 PATH="/programs:$PATH"
+  Xvfb :7 -nolisten tcp >/dev/null 2>&1 &
+  echo "[]" > /tmp/devices.json
+  orchardd --simulate /tmp/devices.json > /tmp/log 2>&1 &
+  wait_for() {
+    for _ in $(seq 100); do
+      orchard mirror 2>/dev/null | grep -q "$1" && return
+      sleep 0.5
+    done
+    echo "never: $1"; orchard mirror || true; tail -20 /tmp/log; exit 1
+  }
+  listening() { grep -q ":1BBC .* 0A \|:1BBD .* 0A " /proc/net/tcp /proc/net/tcp6; }
+  wait_for "do not see"
+  orchard mirror on
+  wait_for "Phones see"
+  pidof uxplay
+  listening
+  test "$(stat -c %a /tmp/home/.local/share/orchard/mirror)" = 700
+  first=$(pidof uxplay)
+  orchard mirror off
+  wait_for "do not see"
+  if pidof uxplay; then echo "it stayed behind"; exit 1; fi
+  if listening; then echo "the ports stayed open"; exit 1; fi
+  orchard mirror on
+  wait_for "Phones see"
+  # It ends with the service, even if that is killed.
+  kill -9 "$(pidof orchardd)"
+  sleep 3
+  if pidof uxplay; then echo "it stayed behind"; exit 1; fi
+  echo "ok: the real receiver starts, stops and never stays behind ($first)"
+'

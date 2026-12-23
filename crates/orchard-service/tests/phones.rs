@@ -11,9 +11,11 @@ use orchard_clipboard::{Clipboard, Content, Fake};
 use orchard_core::protocol::{
     ExchangeState, Exchanged, Rights, Snapshot, Wireless as Shown, WirelessProblem, WirelessState,
 };
+use orchard_core::protocol::{Grant, NoteKind};
 use orchard_core::store::{ClipboardSettings, Route, Settings, Store, WirelessSettings};
 use orchard_service::exchange::Exchange;
 use orchard_service::hub::{Hub, Timing};
+use orchard_service::notes::Notes;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::simulation::SimulatedBus;
 use orchard_service::wireless::Wireless;
@@ -29,6 +31,7 @@ const EVERYTHING: Rights = Rights {
     send_files: true,
     get_files: true,
     without_asking: false,
+    notes: true,
 };
 
 struct Desk {
@@ -771,6 +774,7 @@ async fn rights_are_kept_and_empty_files_can_be_saved() {
         send_files: false,
         get_files: false,
         without_asking: false,
+        notes: false,
     };
     let id = desk.pair(&mut phone, nothing).await;
     assert_eq!(phone.paste("text/plain", "no").await, 403);
@@ -850,4 +854,105 @@ fn unfinished_files_of_an_earlier_run_are_removed() {
     .unwrap();
     let left = |name: &str| folder.join(name).exists();
     assert!(!left(".orchard-part-old") && left(".orchard-part-new") && left("photo.jpg"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_wait_until_somebody_is_done_with_them() {
+    let mut desk = Desk::new();
+    let mut phone = desk.open().await;
+    let id = desk.pair(&mut phone, EVERYTHING).await;
+    let link = json!({ "url": "https://example.org/recipe" });
+    let (status, _) = phone.json(Method::POST, "notes", Some(link)).await;
+    assert_eq!(status, 200);
+    let long = "Buy ".repeat(200);
+    let exchange = &desk.exchange;
+    exchange.send_note(&id, NoteKind::Task, &long).unwrap();
+    assert!(
+        exchange
+            .send_note(&id, NoteKind::Link, "file:///a")
+            .is_err()
+    );
+    assert!(exchange.send_note("someone", NoteKind::Text, "a").is_err());
+
+    let notes = desk.hub.snapshot().handoff.notes;
+    assert_eq!((notes[0].incoming, notes[1].incoming), (false, true));
+    assert!(notes[0].text.len() < 310);
+    assert_eq!(
+        exchange.notes.text(&notes[1].id).unwrap(),
+        ("https://example.org/recipe".into(), true)
+    );
+
+    // Fetched twice, because the first answer could have been lost.
+    for _ in 0..2 {
+        let (_, list) = phone.json(Method::GET, "notes", None).await;
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["items"][0]["text"], long.trim());
+        assert_eq!(list["items"][0]["kind"], "task");
+    }
+    let done = |id: &str| format!("notes/{id}/done");
+    // Not what the phone itself sent.
+    let (status, _) = phone.json(Method::POST, &done(&notes[1].id), None).await;
+    assert_eq!(status, 404);
+    for _ in 0..2 {
+        let (status, _) = phone.json(Method::POST, &done(&notes[0].id), None).await;
+        assert_eq!(status, 200);
+    }
+    let (_, list) = phone.json(Method::GET, "notes", None).await;
+    assert_eq!(list["count"], 0);
+
+    // The rest is still there after a restart, and goes with the phone.
+    let again = Notes::new(desk.hub.clone(), desk.store.clone()).unwrap();
+    assert!(again.text(&notes[1].id).unwrap().1);
+    let rights = Rights {
+        notes: false,
+        ..EVERYTHING
+    };
+    desk.exchange.change_phone(&id, "Mara", rights).unwrap();
+    let text = json!({ "text": "late" });
+    let (status, _) = phone.json(Method::POST, "notes", Some(text)).await;
+    assert_eq!(status, 403);
+    desk.exchange.remove_phone(&id).unwrap();
+    assert!(desk.hub.snapshot().handoff.notes.is_empty());
+    assert!(desk.store.lock().unwrap().notes().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_is_given_for_a_while_and_only_here() {
+    let mut desk = Desk::new();
+    let mut phone = desk.open().await;
+    let id = desk.pair(&mut phone, EVERYTHING).await;
+    for path in ["control", "status"] {
+        assert_eq!(phone.json(Method::GET, path, None).await.0, 403, "{path}");
+    }
+    let exchange = desk.exchange.clone();
+    exchange
+        .allow_control(&id, Grant::Summary, Some(60))
+        .unwrap();
+    let (status, told) = phone.json(Method::GET, "status", None).await;
+    assert_eq!(status, 200);
+    assert!(told["text"].as_str().unwrap().contains("Memory: "));
+    assert_eq!(phone.json(Method::GET, "control", None).await.0, 403);
+
+    exchange
+        .allow_control(&id, Grant::Actions, Some(100_000))
+        .unwrap();
+    let until = desk.hub.snapshot().wireless.phones[0].control.unwrap();
+    let hours = (until - chrono::Utc::now().timestamp_millis()) / 3_600_000;
+    assert!(hours <= 8, "{hours}");
+    // A change of its other rights leaves it alone.
+    exchange.change_phone(&id, "Mara", EVERYTHING).unwrap();
+    let (_, given) = phone.json(Method::GET, "control", None).await;
+    let play = json!({ "action": "play", "ticket": given["ticket"] });
+    let (status, said) = phone.json(Method::POST, "control", Some(play)).await;
+    // Nobody can say here whether the screen is locked, so nothing happens, visibly.
+    assert_eq!(status, 409, "{said}");
+    assert!(said["message"].as_str().unwrap().contains("locked"));
+    let acted = desk.hub.snapshot().handoff.actions;
+    assert_eq!((acted[0].action.as_str(), acted.len()), ("play", 1));
+    assert!(acted[0].problem.is_some());
+
+    let (_, given) = phone.json(Method::GET, "control", None).await;
+    exchange.allow_control(&id, Grant::Actions, None).unwrap();
+    let play = json!({ "action": "play", "ticket": given["ticket"] });
+    assert_eq!(phone.json(Method::POST, "control", Some(play)).await.0, 403);
 }

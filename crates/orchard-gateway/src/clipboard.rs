@@ -47,26 +47,31 @@ fn text(data: Vec<u8>) -> Result<String, ApiError> {
 }
 
 /// Only web links: anything else (javascript:, file:, ...) could do harm when it is opened.
-fn url(value: String) -> Result<Clip, ApiError> {
-    let value = value.trim().to_owned();
+pub fn is_link(value: &str) -> bool {
     let rest = ["http://", "https://"].iter().find_map(|scheme| {
         let head = value.get(..scheme.len())?;
         head.eq_ignore_ascii_case(scheme)
             .then(|| &value[scheme.len()..])
     });
-    match rest {
-        Some(rest)
-            if !rest.starts_with(['/', '?', '#'])
-                && !rest.is_empty()
-                && !rest.chars().any(|c| c.is_control() || c.is_whitespace()) =>
-        {
-            Ok(Clip::Url(value))
-        }
-        _ => Err(bad("Only http and https links are accepted.")),
+    rest.is_some_and(|rest| {
+        let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        // A name before the place makes a link look like it leads somewhere else.
+        !place.is_empty()
+            && !place.contains(['@', '\\'])
+            && !rest.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+}
+
+pub fn link(value: String) -> Result<String, ApiError> {
+    let value = value.trim();
+    if is_link(value) {
+        Ok(value.to_owned())
+    } else {
+        Err(bad("Only http and https links are accepted."))
     }
 }
 
-fn request_id(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+pub fn request_id(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
     let Some(value) = headers.get("x-request-id") else {
         return Ok(None);
     };
@@ -131,7 +136,7 @@ pub async fn post(
                 Wrapped {
                     text: None,
                     url: Some(u),
-                } => url(u)?,
+                } => Clip::Url(link(u)?),
                 _ => return Err(bad("Send either text or url.")),
             },
             _ => {

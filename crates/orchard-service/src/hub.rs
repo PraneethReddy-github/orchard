@@ -13,6 +13,7 @@ use orchard_core::protocol::{
     BackupsState, Bus, ClipboardState, ConnectedDevice, DesktopState, DriveSpace, ErrorCode,
     ExportState, Failure, Health, Imports, Snapshot, Upkeep, Wireless,
 };
+use orchard_core::protocol::{Handoff, MirrorState};
 use orchard_core::rules::RulesState;
 use orchard_core::store::{RememberedDevice, Settings, Store, StoreError};
 use orchard_core::usage::Space;
@@ -76,6 +77,8 @@ struct State {
     desktop: DesktopState,
     upkeep: Upkeep,
     wireless: Wireless,
+    handoff: Handoff,
+    mirror: MirrorState,
     export: ExportState,
     drives: Vec<DriveSpace>,
     explorer: ExplorerState,
@@ -119,6 +122,8 @@ impl Hub {
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
+            handoff: Handoff::default(),
+            mirror: MirrorState::default(),
             export: ExportState::default(),
             drives: Vec::new(),
             explorer: ExplorerState::default(),
@@ -139,6 +144,8 @@ impl Hub {
                 desktop: DesktopState::default(),
                 upkeep: Upkeep::default(),
                 wireless: Wireless::default(),
+                handoff: Handoff::default(),
+                mirror: MirrorState::default(),
                 export: ExportState::default(),
                 drives: Vec::new(),
                 explorer: ExplorerState::default(),
@@ -173,6 +180,20 @@ impl Hub {
         let mut state = self.lock();
         state.wireless = wireless;
         self.publish(&state);
+    }
+
+    pub fn change_mirror<T>(&self, change: impl FnOnce(&mut MirrorState) -> T) -> T {
+        let mut state = self.lock();
+        let answer = change(&mut state.mirror);
+        self.publish(&state);
+        answer
+    }
+
+    pub fn change_handoff<T>(&self, change: impl FnOnce(&mut Handoff) -> T) -> T {
+        let mut state = self.lock();
+        let answer = change(&mut state.handoff);
+        self.publish(&state);
+        answer
     }
 
     pub fn set_drives(&self, drives: Vec<DriveSpace>) {
@@ -572,6 +593,8 @@ impl Hub {
                 desktop: state.desktop,
                 upkeep: state.upkeep.clone(),
                 wireless: state.wireless.clone(),
+                handoff: state.handoff.clone(),
+                mirror: state.mirror.clone(),
                 explorer: state.explorer.clone(),
                 backups: state.backups.clone(),
                 rules: state.rules.clone(),

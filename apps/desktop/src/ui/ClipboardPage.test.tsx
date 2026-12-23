@@ -57,6 +57,8 @@ const settings: Settings = {
     shortcuts: false,
     start_with_session: false,
     file_managers: false,
+    lock_with: null,
+    lock_after: 30,
   },
   wireless: { on: false, route: { kind: 'tailscale' }, port: 8473, folder: null },
   backups: { keep: null, every_days: null },

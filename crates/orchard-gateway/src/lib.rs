@@ -8,6 +8,7 @@ mod config;
 mod error;
 mod files;
 mod gateway;
+mod handoff;
 mod input;
 mod limiter;
 mod names;
@@ -20,9 +21,10 @@ mod tls;
 
 pub use axum::body::Bytes;
 pub use backend::{
-    Backend, BackendError, Clip, Device, Download, ImageFormat, OfferFile, OfferState, OutboxItem,
-    Scope, Sink, TokenHash, Upload,
+    Action, Backend, BackendError, Clip, Device, Download, ImageFormat, NoteKind, OfferFile,
+    OfferState, OutNote, OutboxItem, Scope, Sink, TokenHash, Upload,
 };
+pub use clipboard::is_link;
 pub use config::{Config, Limits};
 pub use error::Error;
 pub use gateway::{Gateway, Running};

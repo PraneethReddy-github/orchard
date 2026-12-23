@@ -32,6 +32,70 @@ pub enum Scope {
     ClipboardGet,
     FilesSend,
     FilesGet,
+    /// Short texts and links in both directions.
+    Notes,
+    /// The actions of [`Action`]. Never part of pairing, and only for a while.
+    Control,
+    /// A few lines about the computer. Never part of pairing, and only for a while.
+    Status,
+}
+
+/// All that a phone can make this computer do. The names are what it sends, and what it shows
+/// in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum Action {
+    #[serde(rename = "play")]
+    Play,
+    #[serde(rename = "pause")]
+    Pause,
+    #[serde(rename = "next track")]
+    NextTrack,
+    #[serde(rename = "previous track")]
+    PreviousTrack,
+    #[serde(rename = "louder")]
+    Louder,
+    #[serde(rename = "quieter")]
+    Quieter,
+    #[serde(rename = "mute")]
+    Mute,
+    #[serde(rename = "next slide")]
+    NextSlide,
+    #[serde(rename = "previous slide")]
+    PreviousSlide,
+    #[serde(rename = "picture of the screen")]
+    Screenshot,
+}
+
+impl Action {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Play => "play",
+            Self::Pause => "pause",
+            Self::NextTrack => "next track",
+            Self::PreviousTrack => "previous track",
+            Self::Louder => "louder",
+            Self::Quieter => "quieter",
+            Self::Mute => "mute",
+            Self::NextSlide => "next slide",
+            Self::PreviousSlide => "previous slide",
+            Self::Screenshot => "picture of the screen",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Text,
+    Task,
+    Link,
+}
+
+/// Deliberately without `Debug`, so it cannot end up in a log.
+pub struct OutNote {
+    pub id: String,
+    pub kind: NoteKind,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,4 +272,22 @@ pub trait Backend: Send + Sync + 'static {
     async fn saved(&self, device: &Device, item: &str) -> Result<(), BackendError>;
 
     async fn decline(&self, device: &Device, item: &str) -> Result<(), BackendError>;
+
+    /// A link was checked already. Nothing may be opened here, only kept until somebody looks.
+    async fn note_in(
+        &self,
+        device: &Device,
+        kind: NoteKind,
+        text: String,
+    ) -> Result<(), BackendError>;
+
+    async fn notes_out(&self, device: &Device) -> Result<Vec<OutNote>, BackendError>;
+
+    /// Saying it again is no failure.
+    async fn note_taken(&self, device: &Device, note: &str) -> Result<(), BackendError>;
+
+    /// The answer goes to the phone as it is. May take as long as a question at the computer.
+    async fn control(&self, device: &Device, action: Action) -> Result<String, BackendError>;
+
+    async fn resources(&self, device: &Device) -> Result<Vec<String>, BackendError>;
 }

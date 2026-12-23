@@ -5,4 +5,12 @@ export type Phone = { id: string, name: string, rights: Rights, added: number,
 /**
  * Absent until the phone used its access for the first time.
  */
-seen: number | null, };
+seen: number | null, 
+/**
+ * Until when it may do a few fixed things here.
+ */
+control: number | null, 
+/**
+ * Until when it may read how busy this computer is.
+ */
+summary: number | null, };

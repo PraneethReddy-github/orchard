@@ -26,6 +26,8 @@ const settings: Settings = {
     shortcuts: false,
     start_with_session: false,
     file_managers: false,
+    lock_with: null,
+    lock_after: 30,
   },
   wireless: { on: false, route: { kind: 'tailscale' }, port: 8473, folder: null },
   backups: { keep: null, every_days: null },
@@ -56,6 +58,7 @@ test('turning the history off says what is removed, and only then does it', asyn
       desktop={desktop}
       clipboard={state}
       lock={lock}
+      devices={[]}
       onSave={save}
     />,
   )
@@ -79,6 +82,7 @@ test('with nothing to lose the history is turned off at once', async () => {
       desktop={desktop}
       clipboard={empty}
       lock={lock}
+      devices={[]}
       onSave={save}
     />,
   )
@@ -95,6 +99,7 @@ test('a saved history that cannot be opened is reported', () => {
       desktop={desktop}
       clipboard={failed}
       lock={lock}
+      devices={[]}
       onSave={vi.fn()}
     />,
   )

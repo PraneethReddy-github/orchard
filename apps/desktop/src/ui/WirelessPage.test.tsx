@@ -3,15 +3,24 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { ClipboardState } from '../bindings/ClipboardState'
 import type { Exchanged } from '../bindings/Exchanged'
+import type { Handoff } from '../bindings/Handoff'
+import type { Memo } from '../bindings/Memo'
 import type { Request } from '../bindings/Request'
 import type { Settings } from '../bindings/Settings'
 import type { Wireless } from '../bindings/Wireless'
 import { recipes, type Step } from '../recipes'
+import { LockingStrip, ScreenQuestion } from './Handoff'
 import { PairingQuestion, WirelessPage, useSending } from './WirelessPage'
 
 const calls = vi.hoisted(
-  (): { list: Request[]; files: string[] | null; packing: Promise<unknown> | undefined } => ({
+  (): {
+    list: Request[]
+    opened: string[]
+    files: string[] | null
+    packing: Promise<unknown> | undefined
+  } => ({
     list: [],
+    opened: [],
     files: null,
     packing: undefined,
   }),
@@ -19,13 +28,21 @@ const calls = vi.hoisted(
 type Drop = (event: { payload: unknown }) => void
 const drops = vi.hoisted((): { tell: Drop | undefined } => ({ tell: undefined }))
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (name: string, args?: { request: Request }) => {
+  invoke: (name: string, args?: { request: Request; id: string }) => {
+    if (name === 'open_note' && args) {
+      calls.opened.push(args.id)
+      return Promise.resolve(null)
+    }
     if (name === 'choose_files') return Promise.resolve(calls.files)
     if (args) calls.list.push(args.request)
     if (args?.request.method === 'send_files' && calls.packing) return calls.packing
     if (args?.request.method === 'pairing_code') {
       const data = { code: 'ABCD2345', until: 1_760_000_000_000 }
       return Promise.resolve({ kind: 'pairing_code', data })
+    }
+    if (args?.request.method === 'note_text') {
+      const data = { text: 'https://bank.example.evil.example/login', link: true }
+      return Promise.resolve({ kind: 'note_text', data })
     }
     return Promise.resolve({ kind: 'done' })
   },
@@ -47,6 +64,8 @@ const settings: Settings = {
     shortcuts: false,
     start_with_session: false,
     file_managers: false,
+    lock_with: null,
+    lock_after: 30,
   },
   wireless: { on: true, route: { kind: 'tailscale' }, port: 8473, folder: null },
   backups: { keep: null, every_days: null },
@@ -65,8 +84,17 @@ const rights = {
   send_files: true,
   get_files: true,
   without_asking: false,
+  notes: true,
 }
-const phone = { id: 'p1', name: 'Mara’s iPhone', rights, added: 1, seen: null }
+const phone = {
+  id: 'p1',
+  name: 'Mara’s iPhone',
+  rights,
+  added: 1,
+  seen: null,
+  control: null,
+  summary: null,
+}
 const address = 'https://desk.example.ts.net:8473'
 const ready: Wireless = {
   state: { state: 'on', address, untrusted: null },
@@ -75,6 +103,13 @@ const ready: Wireless = {
   shared: null,
   exchanges: [],
   folder: '/home/me/Downloads/Orchard',
+}
+const nothing: Handoff = {
+  notes: [],
+  question: null,
+  actions: [],
+  locking: null,
+  lock_problem: null,
 }
 const offer: Exchanged = {
   id: 'e1',
@@ -95,10 +130,16 @@ function Page(props: Omit<Parameters<typeof WirelessPage>[0], 'sending'> & { awa
   return props.away ? null : <WirelessPage {...props} sending={sending} />
 }
 
-function show(wireless: Partial<Wireless>, saved: Settings = settings, save = vi.fn()) {
+function show(
+  wireless: Partial<Wireless>,
+  saved: Settings = settings,
+  save = vi.fn(),
+  handoff = nothing,
+) {
   render(
     <Page
       wireless={{ ...ready, ...wireless }}
+      handoff={handoff}
       clipboard={clipboard}
       settings={saved}
       onSave={save}
@@ -109,6 +150,7 @@ function show(wireless: Partial<Wireless>, saved: Settings = settings, save = vi
 
 beforeEach(() => {
   calls.list = []
+  calls.opened = []
   calls.files = null
   calls.packing = undefined
   HTMLDialogElement.prototype.showModal = function () {
@@ -212,6 +254,7 @@ test('a folder that is packed is still reported after leaving the page', async (
   })
   const props = {
     wireless: { ...ready, phones: [phone] },
+    handoff: nothing,
     clipboard,
     settings,
     onSave: vi.fn(),
@@ -227,4 +270,71 @@ test('a folder that is packed is still reported after leaving the page', async (
   rerender(<Page {...props} />)
   expect(await screen.findByText('No room.')).toBeTruthy()
   expect(screen.queryByText(/^Preparing/)).toBeNull()
+})
+
+const link: Memo = {
+  id: 'n1',
+  phone: 'p1',
+  incoming: true,
+  kind: 'link',
+  text: 'https://bank.example…',
+  at: 1,
+  done: null,
+}
+
+test('a link from a phone opens only after its real place was shown', async () => {
+  show({}, settings, vi.fn(), { ...nothing, notes: [link] })
+  await userEvent.click(screen.getByRole('button', { name: 'Open…' }))
+  expect(calls.opened).toEqual([])
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Open a page of bank.example.evil.example?',
+  })
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Open in the browser' }))
+  expect(calls.opened).toEqual(['n1'])
+})
+
+test('a note is sent as what it is', async () => {
+  show({})
+  await userEvent.selectOptions(screen.getByLabelText('Send as'), 'Reminder')
+  await userEvent.type(screen.getByLabelText('What to send'), 'Milk')
+  await userEvent.click(screen.getByRole('button', { name: 'Send to Mara’s iPhone' }))
+  expect(calls.list).toEqual([
+    { method: 'send_note', params: { phone: 'p1', kind: 'task', text: 'Milk' } },
+  ])
+  expect(screen.getByLabelText<HTMLTextAreaElement>('What to send').value).toBe('')
+})
+
+test('control is given for a while, seen and taken back', async () => {
+  const acted = { phone: 'p1', action: 'louder', at: 1, problem: 'The computer is locked.' }
+  show({ phones: [{ ...phone, summary: 1_760_000_000_000 }] }, settings, vi.fn(), {
+    ...nothing,
+    actions: [acted],
+  })
+  expect(screen.getByText(/The computer is locked/)).toBeTruthy()
+  const control = screen.getByRole('group', { name: 'Control this computer', hidden: true })
+  await userEvent.click(within(control).getByText('For 1 hour'))
+  await userEvent.click(screen.getByText('Stop now'))
+  expect(calls.list).toEqual([
+    { method: 'allow_control', params: { id: 'p1', grant: 'actions', minutes: 60 } },
+    { method: 'allow_control', params: { id: 'p1', grant: 'summary', minutes: null } },
+  ])
+})
+
+test('a picture of the screen needs a yes, and closing the question is a no', async () => {
+  const handoff = { ...nothing, question: { id: 4, phone: 'p1' } }
+  render(<ScreenQuestion handoff={handoff} phones={[phone]} />)
+  const dialog = screen.getByRole('dialog', { name: 'Show this screen to Mara’s iPhone?' })
+  dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Take the picture' }))
+  expect(calls.list).toEqual([
+    { method: 'answer_screen', params: { id: 4, accept: false } },
+    { method: 'answer_screen', params: { id: 4, accept: true } },
+  ])
+})
+
+test('the screen lock can be stopped while it waits', async () => {
+  const handoff = { ...nothing, locking: { device: 'Mara’s iPhone', at: 1 } }
+  render(<LockingStrip handoff={handoff} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Do not lock' }))
+  expect(calls.list).toEqual([{ method: 'stay_unlocked' }])
 })

@@ -34,6 +34,7 @@ use crate::importer::Importer;
 use crate::inspector::Inspector;
 use crate::keeper::Keeper;
 use crate::menus::show_in_file_managers;
+use crate::mirror::Mirror;
 use crate::pasteboard::Pasteboard;
 use crate::rules::Rules;
 use crate::space::Drives;
@@ -58,6 +59,7 @@ pub struct App {
     pub exporter: Arc<Exporter>,
     pub explorer: Arc<Explorer>,
     pub exchange: Arc<Exchange>,
+    pub mirror: Arc<Mirror>,
     pub rules: Arc<Rules>,
     /// Makes the connection for phones try again.
     pub retry_wireless: Arc<Notify>,
@@ -630,6 +632,41 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
         Request::RemovePhone { id } => app.exchange.remove_phone(&id).map(|()| Reply::Done),
         Request::ShareClipboard { minutes } => {
             app.exchange.share_clipboard(minutes).map(|()| Reply::Done)
+        }
+        Request::AllowControl { id, grant, minutes } => app
+            .exchange
+            .allow_control(&id, grant, minutes)
+            .map(|()| Reply::Done),
+        Request::AnswerScreen { id, accept } => {
+            let controls = &app.exchange.controls;
+            controls.answer(id, accept).map(|()| Reply::Done)
+        }
+        Request::SwitchMirror { on } => {
+            app.mirror.switch(on);
+            Ok(Reply::Done)
+        }
+        Request::SaveMirror { settings } => app.mirror.save(settings).map(|()| Reply::Done),
+        Request::MirrorSound { sound } => app.mirror.set_sound(sound).map(|()| Reply::Done),
+        Request::MirrorOutputs => tokio::runtime::Handle::current()
+            .block_on(app.mirror.outputs())
+            .map(Reply::MirrorOutputs),
+        Request::ForgetMirrored => app.mirror.forget().map(|()| Reply::Done),
+        Request::StayUnlocked => {
+            app.hub.change_handoff(|handoff| handoff.locking = None);
+            Ok(Reply::Done)
+        }
+        Request::SendNote { phone, kind, text } => app
+            .exchange
+            .send_note(&phone, kind, &text)
+            .map(|()| Reply::Done),
+        Request::FinishNote { id } => {
+            let notes = &app.exchange.notes;
+            notes.finish(&id, None).map(|()| Reply::Done)
+        }
+        Request::RemoveNote { id } => app.exchange.notes.remove(&id).map(|()| Reply::Done),
+        Request::NoteText { id } => {
+            let (text, link) = app.exchange.notes.text(&id)?;
+            Ok(Reply::NoteText { text, link })
         }
         Request::ShareClip { id } => app.exchange.share_clip(id).map(|()| Reply::Done),
         Request::AnswerOffer { id, accept } => {

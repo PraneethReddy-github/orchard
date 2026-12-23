@@ -21,7 +21,7 @@ path = "src/bin/orchard.rs"
 [dependencies]
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "global_shortcuts"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "global_shortcuts", "remote_desktop", "screencast", "screenshot"] }
 async-trait.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
@@ -43,7 +43,7 @@ tokio.workspace = true
 tokio-util = { version = "0.7", features = ["codec"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-rustix = { version = "1", features = ["fs", "termios"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 pbkdf2 = "0.12"
 sha2 = "0.10"
 tempfile = "3"
@@ -66,6 +66,10 @@ required-features = ["simulation"]
 
 [[test]]
 name = "clipboard"
+required-features = ["simulation"]
+
+[[test]]
+name = "control"
 required-features = ["simulation"]
 
 [[test]]

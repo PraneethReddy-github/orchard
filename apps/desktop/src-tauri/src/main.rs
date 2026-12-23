@@ -195,6 +195,21 @@ async fn open_file(
     opened.map_err(|error| failed(format!("The file could not be opened: {error}")))
 }
 
+/// Opens the page of a link from a phone, after the person was asked about it.
+#[tauri::command]
+async fn open_note(paths: State<'_, Paths>, id: String) -> Result<(), Failure> {
+    let failed = |message: String| Failure {
+        code: ErrorCode::BadRequest,
+        message,
+    };
+    // The service only calls something a link if it leads to a web page.
+    match call(paths, Request::NoteText { id }).await? {
+        Reply::NoteText { text, link: true } => tauri_plugin_opener::open_url(text, None::<&str>)
+            .map_err(|error| failed(format!("The page could not be opened: {error}"))),
+        _ => Err(failed("This is not a link.".into())),
+    }
+}
+
 /// Pictures for the window, as `picture://localhost/small?udid=…&key=…`.
 struct Pictures(Semaphore);
 
@@ -366,6 +381,7 @@ fn main() {
             choose_files,
             open_saved,
             open_file,
+            open_note,
             wanted_page
         ])
         .setup(move |app| {

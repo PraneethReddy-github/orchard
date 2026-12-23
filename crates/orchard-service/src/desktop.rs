@@ -15,7 +15,7 @@ use futures::StreamExt;
 use ksni::TrayMethods;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use orchard_core::product;
-use orchard_core::protocol::{BackupWork, ExchangeState, Snapshot};
+use orchard_core::protocol::{BackupWork, ExchangeState, MirrorStage, Snapshot};
 use orchard_core::rules::RunState;
 use orchard_core::store::{JobState, JobSummary, Settings, WaitFor};
 use orchard_core::usage::Space;
@@ -36,12 +36,15 @@ const BETWEEN_WINDOWS: Duration = Duration::from_secs(1);
 
 const SHOW_CLIPBOARD: &str = "show-clipboard";
 const TOGGLE_PRIVATE: &str = "toggle-private-mode";
+const STAY: &str = "stay-unlocked";
 
 /// What the desktop reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Event {
     Open(Page),
     TogglePrivate,
+    /// Leaves the screen unlocked this time.
+    StayUnlocked,
     /// Whether a part of the desktop is missing although it is wanted.
     Missing(Part, bool),
 }
@@ -101,6 +104,7 @@ impl Desktop {
     fn handle(&self, event: Event) {
         match event {
             Event::Open(page) => open_window(page),
+            Event::StayUnlocked => self.hub.change_handoff(|handoff| handoff.locking = None),
             Event::Missing(part, missing) => self.hub.set_desktop(|desktop| match part {
                 Part::Tray => desktop.no_tray = missing,
                 Part::Notifications => desktop.no_notifications = missing,
@@ -344,6 +348,16 @@ enum Subject {
     /// A phone that asks for access.
     Request(u32),
     Exchange(String),
+    Note(String),
+    /// A phone that wants a picture of the screen.
+    Screen(u32),
+    /// A phone, and until when it may control this computer.
+    Control(String, i64),
+    /// When the screen is locked.
+    Locking(i64),
+    NotLocked,
+    /// A phone waits for the code of the mirror.
+    Mirror,
     /// A device or the drive of an archive.
     Space(String),
     /// One time that a rule began.
@@ -415,6 +429,7 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
         };
         (Subject::Request(asking.request), notice)
     }));
+    found.extend(handed_over(now));
     for exchange in wireless.exchanges.iter().filter(|e| e.incoming) {
         let phone = wireless.phones.iter().find(|p| p.id == exchange.phone);
         let phone = phone.map_or("A phone".into(), |p| plain(&p.name));
@@ -526,6 +541,77 @@ fn matters(now: &Snapshot) -> Vec<(Subject, Notice)> {
     found
 }
 
+/// What phones sent or do here, and what happens when one leaves.
+fn handed_over(now: &Snapshot) -> Vec<(Subject, Notice)> {
+    let name = |id: &str| {
+        let phone = now.wireless.phones.iter().find(|phone| phone.id == id);
+        phone.map_or("A phone".into(), |phone| plain(&phone.name))
+    };
+    let notice = |title, body, waits| Notice {
+        title,
+        body,
+        important: waits,
+        waits,
+        page: Page::Phones,
+    };
+    let handoff = &now.handoff;
+    let mut found = Vec::new();
+    // What it says is only shown in the window, because others can see a notification.
+    for note in handoff.notes.iter().filter(|note| note.incoming) {
+        let body = format!("{} sent something. Nothing was opened.", name(&note.phone));
+        found.push((
+            Subject::Note(note.id.clone()),
+            notice("From a phone", body, false),
+        ));
+    }
+    if let Some(question) = &handoff.question {
+        let body = format!(
+            "{} wants a picture of this screen. Answer in Orchard.",
+            name(&question.phone)
+        );
+        found.push((
+            Subject::Screen(question.id),
+            notice("Show the screen to a phone?", body, true),
+        ));
+    }
+    for phone in &now.wireless.phones {
+        if let Some(until) = phone.control
+            && handoff.actions.iter().any(|done| done.phone == phone.id)
+        {
+            let body = format!("{} controls this computer now.", plain(&phone.name));
+            found.push((
+                Subject::Control(phone.id.clone(), until),
+                notice("A phone is in control", body, false),
+            ));
+        }
+    }
+    if let Some(locking) = &handoff.locking {
+        let body = format!("{} was unplugged.", plain(&locking.device));
+        found.push((
+            Subject::Locking(locking.at),
+            notice("The screen is about to be locked", body, true),
+        ));
+    }
+    if let MirrorStage::Code { .. } = &now.mirror.stage {
+        // The code itself is only shown in the window.
+        let body = "Its code is in Orchard, in Send & receive.".into();
+        found.push((
+            Subject::Mirror,
+            notice("A phone wants to show its screen here", body, true),
+        ));
+    }
+    if let Some(problem) = &handoff.lock_problem {
+        found.push((
+            Subject::NotLocked,
+            Notice {
+                waits: false,
+                ..notice("The screen is not locked", problem.clone(), true)
+            },
+        ));
+    }
+    found
+}
+
 /// Names come from outside, and some desktops read markup in notifications.
 fn plain(name: &str) -> String {
     name.replace(['<', '>', '&'], " ")
@@ -540,9 +626,17 @@ fn news(before: &Snapshot, after: &Snapshot) -> Vec<(Subject, Notice)> {
         Subject::Exchange(id) => {
             notice.waits || before.wireless.exchanges.iter().any(|e| e.id == *id)
         }
+        Subject::Note(id) => before.handoff.notes.iter().any(|note| note.id == *id),
         Subject::Rule(id) => before.rules.runs.iter().any(|run| run.id == *id),
         // These are only known since the service started.
-        Subject::Request(_) | Subject::Space(_) | Subject::Backup(..) => true,
+        Subject::Request(_)
+        | Subject::Space(_)
+        | Subject::Backup(..)
+        | Subject::Screen(_)
+        | Subject::Control(..)
+        | Subject::Locking(_)
+        | Subject::NotLocked
+        | Subject::Mirror => true,
     };
     let is_told = |subject: &Subject, notice: &Notice| {
         old.iter()
@@ -623,8 +717,8 @@ async fn tell_news(
         };
         tokio::select! {
             () = is_late => {}
-            page = clicked => {
-                let _ = tell.send(Event::Open(page));
+            event = clicked => {
+                let _ = tell.send(event);
                 continue;
             }
             changed = settings.changed() => {
@@ -723,14 +817,19 @@ impl Bubbles {
     }
 
     /// Resolves with the next click on a notification of this service.
-    async fn clicked(&mut self) -> Page {
+    async fn clicked(&mut self) -> Event {
         while let Some(click) = self.clicks.next().await {
             if sender_of(&click) != self.owner {
                 continue;
             }
             let action = click.body().deserialize::<(u32, String)>();
-            if let Some(page) = action.ok().and_then(|(id, _)| self.shown.remove(&id)) {
-                return page;
+            if let Ok((id, action)) = action
+                && let Some(page) = self.shown.remove(&id)
+            {
+                return match action.as_str() {
+                    STAY => Event::StayUnlocked,
+                    _ => Event::Open(page),
+                };
             }
         }
         // The connection is gone. The next notification notices that.
@@ -738,6 +837,11 @@ impl Bubbles {
     }
 
     async fn show(&mut self, about: &Subject, notice: &Notice) -> zbus::Result<()> {
+        // The first one belongs to a click on the notification itself.
+        let mut actions = vec!["default", "Open", product::APP_ID, "Open Orchard"];
+        if matches!(about, Subject::Locking(_)) {
+            actions = vec!["default", "Open", STAY, "Do not lock"];
+        }
         let hints = HashMap::from([
             ("desktop-entry", Variant::from(product::APP_ID)),
             ("urgency", Variant::from(1_u8)),
@@ -752,8 +856,7 @@ impl Bubbles {
                     product::APP_ID,
                     notice.title,
                     notice.body.as_str(),
-                    // The first one belongs to a click on the notification itself.
-                    ["default", "Open", product::APP_ID, "Open Orchard"].as_slice(),
+                    actions,
                     hints,
                     if notice.important { 0 } else { -1_i32 },
                 ),
@@ -1073,6 +1176,8 @@ mod tests {
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
+            handoff: Default::default(),
+            mirror: Default::default(),
             export: ExportState::default(),
             drives: Vec::new(),
             explorer: ExplorerState::default(),

@@ -1,4 +1,5 @@
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use orchard_service::importer::Importer;
 use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
 use orchard_service::menus::show_in_file_managers;
+use orchard_service::mirror::Mirror;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::rules::Rules;
 use orchard_service::server::{self, App, InstanceLock};
@@ -140,6 +142,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         rules.clone(),
         paths.data.clone(),
     )?;
+    let mirror = select_receiver(&hub, &store, paths)?;
     let app = App {
         extend: extend.clone(),
         rules: rules.clone(),
@@ -153,6 +156,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         exporter: exporter.clone(),
         explorer: explorer.clone(),
         exchange,
+        mirror: mirror.clone(),
         retry_wireless: wireless.retry(),
         lock: AppLock::new(store.clone()),
         inspector: Inspector::new(hub.clone(), bus.clone()),
@@ -187,6 +191,8 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = explorer.clone().run() => {}
         () = rules.clone().run() => {}
         () = extend.run() => {}
+        () = mirror.run() => {}
+        () = orchard_service::away::run(hub.clone()) => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
@@ -200,6 +206,23 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     backups.stop_and_wait().await;
     std::fs::remove_file(paths.socket())?;
     Ok(())
+}
+
+fn select_receiver(
+    hub: &Arc<Hub>,
+    store: &Arc<Mutex<Store>>,
+    paths: &Paths,
+) -> anyhow::Result<Arc<Mirror>> {
+    let receiver = std::env::var_os("ORCHARD_UXPLAY").unwrap_or_else(|| "uxplay".into());
+    let mut announcer = PathBuf::from("/run/avahi-daemon/socket");
+    if cfg!(feature = "simulation")
+        && let Some(simulated) = std::env::var_os("ORCHARD_ANNOUNCER")
+    {
+        announcer = simulated.into();
+    }
+    let (hub, store) = (hub.clone(), store.clone());
+    let folder = paths.data.join("mirror");
+    Ok(Mirror::new(hub, store, folder, receiver.into(), announcer)?)
 }
 
 fn select_bus(options: &Options) -> anyhow::Result<(Arc<dyn DeviceBus>, bool)> {

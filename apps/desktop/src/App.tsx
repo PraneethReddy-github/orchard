@@ -21,10 +21,12 @@ import { DevicePage } from './ui/DevicePage'
 import { EmptyPage } from './ui/EmptyPage'
 import { firstPhotos, PhotosPage } from './ui/PhotosPage'
 import { SettingsPage } from './ui/SettingsPage'
+import { Mirror } from './ui/Mirror'
 import { StoragePage } from './ui/StoragePage'
 import { CopyStrip } from './ui/CopyStrip'
 import { ExportStrip } from './ui/Export'
 import { FilesPage, type Spots } from './ui/FilesPage'
+import { LockingStrip, ScreenQuestion } from './ui/Handoff'
 import { TransferStrip } from './ui/TransferStrip'
 import { PairingQuestion, WirelessPage, useSending } from './ui/WirelessPage'
 import { TrustBadge } from './ui/TrustBadge'
@@ -184,6 +186,7 @@ export function App() {
             error={error}
             clipboard={snapshot.clipboard}
             lock={lock}
+            devices={snapshot.remembered}
             onSave={save}
           />
         ) : page === 'photos' ? (
@@ -207,14 +210,18 @@ export function App() {
         ) : page === 'files' ? (
           <FilesPage snapshot={snapshot} spots={spots} onMove={setSpots} />
         ) : page === 'phones' ? (
-          <WirelessPage
-            wireless={snapshot.wireless}
-            sending={sending}
-            saveError={error}
-            clipboard={snapshot.clipboard}
-            settings={settings}
-            onSave={save}
-          />
+          <>
+            <WirelessPage
+              wireless={snapshot.wireless}
+              handoff={snapshot.handoff}
+              sending={sending}
+              saveError={error}
+              clipboard={snapshot.clipboard}
+              settings={settings}
+              onSave={save}
+            />
+            <Mirror state={snapshot.mirror} />
+          </>
         ) : device ? (
           <DevicePage
             key={device.udid}
@@ -231,6 +238,14 @@ export function App() {
       <TransferStrip snapshot={snapshot} />
       <ExportStrip state={snapshot.export} />
       <CopyStrip snapshot={snapshot} />
+      <LockingStrip handoff={snapshot.handoff} />
+      {snapshot.handoff.question && (
+        <ScreenQuestion
+          key={snapshot.handoff.question.id}
+          handoff={snapshot.handoff}
+          phones={snapshot.wireless.phones}
+        />
+      )}
       {snapshot.wireless.request && (
         <PairingQuestion
           key={snapshot.wireless.request.request}

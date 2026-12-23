@@ -58,6 +58,11 @@ export function openFile(place: FilePlace, path: string, reveal: boolean): Promi
   return invoke<null>('open_file', { place, path, reveal })
 }
 
+/** Opens the page of a link from a phone. The service gives the link, not this window. */
+export function openNote(id: string): Promise<null> {
+  return invoke<null>('open_note', { id })
+}
+
 /** Reports the page that a shortcut or the tray asks for, also the one this window was started with. */
 export function useWantedPage(show: (page: string) => void) {
   const latest = useRef(show)

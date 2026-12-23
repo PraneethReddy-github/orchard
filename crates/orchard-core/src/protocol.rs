@@ -307,6 +307,46 @@ pub enum Request {
     RemovePhone {
         id: String,
     },
+    /// Lets a phone do something for so many minutes, at most eight hours. Nothing ends it.
+    AllowControl {
+        id: String,
+        grant: Grant,
+        minutes: Option<u32>,
+    },
+    AnswerScreen {
+        id: u32,
+        accept: bool,
+    },
+    /// Leaves the screen unlocked this time.
+    StayUnlocked,
+    /// Makes this computer visible for Screen Mirroring, or not any more.
+    SwitchMirror {
+        on: bool,
+    },
+    SaveMirror {
+        settings: MirrorSettings,
+    },
+    MirrorSound {
+        sound: MirrorSound,
+    },
+    MirrorOutputs,
+    /// Every phone has to type a code again.
+    ForgetMirrored,
+    SendNote {
+        phone: String,
+        kind: NoteKind,
+        text: String,
+    },
+    FinishNote {
+        id: String,
+    },
+    RemoveNote {
+        id: String,
+    },
+    /// All of a text that is cut in the state.
+    NoteText {
+        id: String,
+    },
     /// Lets phones fetch what is on the clipboard for a while. Nothing ends it.
     ShareClipboard {
         minutes: Option<u32>,
@@ -634,6 +674,11 @@ pub enum Reply {
     Diagnosis(Vec<Check>),
     BackupDifference(BackupDifference),
     BackupEncryption(bool),
+    NoteText {
+        text: String,
+        link: bool,
+    },
+    MirrorOutputs(Vec<MirrorOutput>),
     BackupContents(BackupContents),
     BackupItems(BackupPage),
     RestorePlan(Box<RestorePlan>),
@@ -803,6 +848,8 @@ pub struct Snapshot {
     pub explorer: ExplorerState,
     pub backups: BackupsState,
     pub rules: RulesState,
+    pub handoff: Handoff,
+    pub mirror: MirrorState,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1040,6 +1087,9 @@ pub struct Rights {
     pub get_files: bool,
     /// Files from this phone are taken without a question.
     pub without_asking: bool,
+    /// Exchange short texts, tasks and links.
+    #[serde(default)]
+    pub notes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1051,6 +1101,196 @@ pub struct Phone {
     pub added: i64,
     /// Absent until the phone used its access for the first time.
     pub seen: Option<i64>,
+    /// Until when it may do a few fixed things here.
+    #[serde(default)]
+    pub control: Option<i64>,
+    /// Until when it may read how busy this computer is.
+    #[serde(default)]
+    pub summary: Option<i64>,
+}
+
+/// What a phone gets only for a while, and never while it is paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    Actions,
+    Summary,
+}
+
+/// The screen of a phone in a window here, through a separate receiver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MirrorState {
+    pub settings: MirrorSettings,
+    pub stage: MirrorStage,
+    pub sound: MirrorSound,
+    /// How many phones may come back without a code.
+    pub known: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct MirrorSettings {
+    /// What phones show in their list.
+    pub name: String,
+    /// The first of three that follow each other, for TCP and UDP.
+    pub port: u16,
+    pub full_screen: bool,
+    pub rotate: Rotate,
+    /// How long phones see it while none is connected. Zero for no limit.
+    pub visible_minutes: u16,
+}
+
+impl Default for MirrorSettings {
+    fn default() -> Self {
+        Self {
+            name: crate::product::NAME.into(),
+            port: 7100,
+            full_screen: false,
+            rotate: Rotate::None,
+            visible_minutes: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum Rotate {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum MirrorStage {
+    #[default]
+    Off,
+    Starting,
+    /// Phones see it in their list.
+    Waiting,
+    /// A phone asks for this code.
+    Code {
+        pin: String,
+    },
+    Showing {
+        phone: String,
+    },
+    Problem {
+        reason: MirrorProblem,
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorProblem {
+    NoReceiver,
+    /// It cannot ask for a code.
+    OldReceiver,
+    /// Nothing tells the network about it.
+    NoAnnouncer,
+    PortTaken,
+    NoScreen,
+    /// A part that decodes pictures or sound is missing.
+    Codec,
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MirrorSound {
+    /// Percent.
+    pub volume: u8,
+    pub muted: bool,
+    /// Absent for the usual one.
+    pub output: Option<String>,
+}
+
+impl Default for MirrorSound {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            muted: false,
+            output: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MirrorOutput {
+    pub id: String,
+    pub name: String,
+}
+
+/// What goes on between this computer and phones besides files and the clipboard.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Handoff {
+    /// Newest first. Long texts are cut.
+    pub notes: Vec<Memo>,
+    /// A phone wants a picture of the screen.
+    pub question: Option<ScreenQuestion>,
+    /// What phones did here since the service started, newest first.
+    pub actions: Vec<Acted>,
+    /// The screen is about to be locked.
+    pub locking: Option<Locking>,
+    /// Why the screen is not locked although it should be.
+    pub lock_problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Memo {
+    pub id: String,
+    pub phone: String,
+    pub incoming: bool,
+    pub kind: NoteKind,
+    pub text: String,
+    pub at: i64,
+    /// When somebody was done with it.
+    pub done: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Text,
+    Task,
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ScreenQuestion {
+    pub id: u32,
+    pub phone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Acted {
+    pub phone: String,
+    pub action: String,
+    pub at: i64,
+    /// Why it did not work.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct Locking {
+    /// The name of the device that left.
+    pub device: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

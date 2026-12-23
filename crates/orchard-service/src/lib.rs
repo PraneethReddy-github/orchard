@@ -3,8 +3,10 @@
 mod addons;
 mod api;
 pub mod applock;
+pub mod away;
 pub mod backups;
 pub mod client;
+pub mod controls;
 pub mod desktop;
 pub mod diagnose;
 pub mod exchange;
@@ -18,9 +20,12 @@ pub mod importer;
 pub mod inspector;
 pub mod keeper;
 pub mod menus;
+pub mod mirror;
+pub mod notes;
 mod pack;
 pub mod pasteboard;
 pub mod rules;
+mod screen;
 pub mod server;
 #[cfg(feature = "simulation")]
 pub mod simulation;

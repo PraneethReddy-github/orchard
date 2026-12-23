@@ -10,6 +10,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import type { ClipboardState } from '../bindings/ClipboardState'
 import type { Exchanged } from '../bindings/Exchanged'
+import type { Handoff } from '../bindings/Handoff'
 import type { Phone } from '../bindings/Phone'
 import type { PhoneRequest } from '../bindings/PhoneRequest'
 import type { Request } from '../bindings/Request'
@@ -23,6 +24,7 @@ import { bytes, count, moment, time } from '../format'
 import { t } from '../messages'
 import { recipes, type Recipe, type Step } from '../recipes'
 import { call, chooseFiles, chooseFolder, failureText, useDroppedFiles } from '../service'
+import { Actions, Grants, Notes } from './Handoff'
 
 const usual: Rights = {
   send_clipboard: true,
@@ -30,6 +32,7 @@ const usual: Rights = {
   send_files: true,
   get_files: true,
   without_asking: false,
+  notes: true,
 }
 
 type Send = (request: Request) => Promise<boolean>
@@ -60,6 +63,7 @@ export function useSending(): Sending {
 /** Exchanges the clipboard and files with phones over the network. */
 export function WirelessPage(props: {
   wireless: Wireless
+  handoff: Handoff
   clipboard: ClipboardState
   sending: Sending
   settings: Settings | undefined
@@ -128,35 +132,39 @@ export function WirelessPage(props: {
         }}
       />
       <div className="sides">
-        <section aria-labelledby="exchanges">
-          <h2 id="exchanges">{t('phones.exchanges')}</h2>
-          {phones.length > 0 && (
-            <Sharing
-              shared={wireless.shared}
-              isPrivate={props.clipboard.private !== null}
-              send={send}
-            />
-          )}
-          <Exchanges wireless={wireless} send={send} />
-          <p className="quiet folder">
-            {t('phones.folder', { folder: wireless.folder })}{' '}
-            <button
-              className="inline"
-              onClick={() => {
-                void chooseFolder().then(
-                  (folder) => {
-                    if (folder !== null) save({ folder })
-                  },
-                  (reason: unknown) => {
-                    setError(failureText(reason))
-                  },
-                )
-              }}
-            >
-              {t('import.change')}
-            </button>
-          </p>
-        </section>
+        <div>
+          <section aria-labelledby="exchanges">
+            <h2 id="exchanges">{t('phones.exchanges')}</h2>
+            {phones.length > 0 && (
+              <Sharing
+                shared={wireless.shared}
+                isPrivate={props.clipboard.private !== null}
+                send={send}
+              />
+            )}
+            <Exchanges wireless={wireless} send={send} />
+            <p className="quiet folder">
+              {t('phones.folder', { folder: wireless.folder })}{' '}
+              <button
+                className="inline"
+                onClick={() => {
+                  void chooseFolder().then(
+                    (folder) => {
+                      if (folder !== null) save({ folder })
+                    },
+                    (reason: unknown) => {
+                      setError(failureText(reason))
+                    },
+                  )
+                }}
+              >
+                {t('import.change')}
+              </button>
+            </p>
+          </section>
+          <Notes notes={props.handoff.notes} phones={phones} send={send} onError={setError} />
+          <Actions actions={props.handoff.actions} phones={phones} />
+        </div>
         <section aria-labelledby="paired">
           <h2 id="paired">{t('phones.paired')}</h2>
           {phones.map((phone) => (
@@ -474,6 +482,7 @@ const choices = [
   'get_clipboard',
   'send_files',
   'get_files',
+  'notes',
   'without_asking',
 ] as const
 
@@ -549,6 +558,10 @@ function PhoneCard(props: {
             <span className="quiet">{t('phones.drop')}</span>
           </div>
         )}
+        <details>
+          <summary>{t('grant.title')}</summary>
+          <Grants phone={phone} send={send} />
+        </details>
         <details>
           <summary>{t('phones.rights')}</summary>
           <RightsFields

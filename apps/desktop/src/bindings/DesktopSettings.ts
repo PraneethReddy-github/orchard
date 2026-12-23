@@ -12,4 +12,12 @@ start_with_session: boolean,
 /**
  * Adds “Send to iPhone” to Dolphin and Nautilus.
  */
-file_managers: boolean, };
+file_managers: boolean, 
+/**
+ * Lock the screen after this device was unplugged.
+ */
+lock_with: string | null, 
+/**
+ * Seconds until then.
+ */
+lock_after: number, };

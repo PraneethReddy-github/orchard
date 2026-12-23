@@ -1592,3 +1592,92 @@ async fn names_in_an_offer_become_different_and_too_much_is_refused() {
     assert_eq!(offer(sizes(60, 40)).await.unwrap().status(), 200);
     assert_eq!(h.backend.state().offers.len(), 2);
 }
+
+// ---- notes and actions ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notes_go_both_ways_and_links_are_checked() {
+    let h = Harness::start().await;
+    let (_, token) = h.device(&[Scope::Notes]);
+    let send = |value: Value| {
+        let request = h.post("/v1/notes", &token);
+        let request = request.header("content-type", "application/json");
+        async move { body(request.body(value.to_string()).send().await.unwrap()).await }
+    };
+    for (value, status) in [
+        (json!({ "text": "Milk" }), 200),
+        (json!({ "text": "Call back", "task": true }), 200),
+        (json!({ "url": " https://example.org/a " }), 200),
+        (json!({ "url": "javascript:alert(1)" }), 400),
+        (json!({ "url": "file:///etc/passwd" }), 400),
+        (json!({ "url": "https:///nowhere" }), 400),
+        (json!({ "url": "https://bank.example@evil.example/" }), 400),
+        (
+            json!({ "url": "https://bank.example\\@evil.example/" }),
+            400,
+        ),
+        (json!({ "text": " " }), 400),
+        (json!({ "text": "a", "url": "https://a.b" }), 400),
+        (json!({ "text": "x".repeat(16 * 1024 + 1) }), 413),
+    ] {
+        assert_eq!(send(value.clone()).await.0, status, "{value}");
+    }
+    let (_, list) = body(h.get("/v1/notes", &token).send().await.unwrap()).await;
+    assert_eq!(
+        list["items"][2],
+        json!({ "id": "n2", "kind": "link", "text": "https://example.org/a" })
+    );
+    assert_eq!(
+        (&list["count"], &list["items"][1]["kind"]),
+        (&json!(3), &json!("task"))
+    );
+    let done = h.post("/v1/notes/n2/done", &token).send().await.unwrap();
+    assert_eq!(done.status(), 200);
+    assert_eq!(h.backend.state().seen, ["n2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_needs_its_own_right_and_a_fresh_ticket() {
+    let h = Harness::start().await;
+    let everything_else = [&ALL[..], &[Scope::Notes, Scope::Status]].concat();
+    let (_, other) = h.device(&everything_else);
+    let (_, token) = h.device(&[Scope::Control]);
+    let (_, second) = h.device(&[Scope::Control]);
+    let act = |token: &str, value: Value| {
+        let request = h.post("/v1/control", token);
+        let request = request.header("content-type", "application/json");
+        async move { body(request.body(value.to_string()).send().await.unwrap()).await }
+    };
+    let ticket = |token: &str| {
+        let request = h.get("/v1/control", token);
+        async move { body(request.send().await.unwrap()).await }
+    };
+    // Files, the clipboard and notes do not include it, and it does not include them.
+    assert_eq!(ticket(&other).await.0, 403);
+    let given = ticket(&token).await.1["ticket"].clone();
+    let louder = json!({ "action": "louder", "ticket": given });
+    assert_eq!(act(&other, louder.clone()).await.0, 403);
+    for path in ["/v1/outbox", "/v1/clipboard", "/v1/notes", "/v1/status"] {
+        assert_eq!(
+            h.get(path, &token).send().await.unwrap().status(),
+            403,
+            "{path}"
+        );
+    }
+    // Neither another phone nor a repetition can use it.
+    assert_eq!(act(&second, louder.clone()).await.0, 409);
+    assert_eq!(act(&token, louder.clone()).await.0, 200);
+    assert_eq!(act(&token, louder).await.0, 409);
+    for wrong in ["sh -c id", "Louder", "", "next_slide"] {
+        let given = ticket(&token).await.1["ticket"].clone();
+        let (status, _) = act(&token, json!({ "action": wrong, "ticket": given })).await;
+        assert_eq!(status, 400, "{wrong}");
+    }
+    assert_eq!(act(&token, json!({ "action": "mute" })).await.0, 400);
+    assert_eq!(h.backend.state().acted, [orchard_gateway::Action::Louder]);
+    let (status, told) = body(h.get("/v1/status", &other).send().await.unwrap()).await;
+    assert_eq!(
+        (status.as_u16(), &told["text"]),
+        (200, &json!("Load: 1\nMemory: 2"))
+    );
+}

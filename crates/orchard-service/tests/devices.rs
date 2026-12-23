@@ -22,6 +22,7 @@ use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
+use orchard_service::mirror::Mirror;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::rules::Rules;
 use orchard_service::server::{self, App, InstanceLock};
@@ -137,6 +138,14 @@ impl Fixture {
             exporter,
             explorer,
             exchange,
+            mirror: Mirror::new(
+                hub.clone(),
+                store.clone(),
+                dir.path().join("mirror"),
+                "no-such-receiver".into(),
+                "/nonexistent".into(),
+            )
+            .unwrap(),
             retry_wireless: Arc::default(),
             lock: AppLock::new(store.clone()),
             inspector: Inspector::new(hub.clone(), bus.clone()),

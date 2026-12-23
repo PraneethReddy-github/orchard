@@ -21,8 +21,9 @@ use orchard_core::paths::Paths;
 use orchard_core::personal::{self, PersonalKind};
 use orchard_core::protocol::{
     BackupContents, BackupItems, BackupStep, BackupsState, Bus, Check, ConnectedDevice, DriveSpace,
-    ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, Finding, ItemsOf, Phone,
-    Reply, Request, Snapshot, Started, UsageReport, Wireless, WirelessState,
+    ErrorCode, ExportFrom, ExportItem, ExportState, ExportWhat, Exported, Finding, Grant, ItemsOf,
+    MirrorSound, MirrorStage, NoteKind, Phone, Reply, Request, Snapshot, Started, UsageReport,
+    Wireless, WirelessState,
 };
 use orchard_core::replica::{self, Class};
 use orchard_core::rules::{Run, RunState};
@@ -175,6 +176,18 @@ enum Command {
     Backup(BackupCommand),
     /// List the phones that may connect, and what was sent and received.
     Phones,
+    /// Notes, tasks and links for or from phones, and what phones may do here for a while.
+    /// Without more it lists them.
+    Handoff {
+        #[command(subcommand)]
+        change: Option<HandoffCommand>,
+    },
+    /// Show the screen of a phone in a window here. The phone begins with Screen Mirroring.
+    /// Without more it tells what goes on, and the code that a phone needs.
+    Mirror {
+        #[command(subcommand)]
+        change: Option<MirrorCommand>,
+    },
     /// Offer files to a phone, and folders as ZIP files. It fetches them with its shortcut.
     Send {
         /// Name or identifier. Can be left out if there is only one phone.
@@ -254,6 +267,67 @@ struct SaveTo {
     /// Leave names, addresses and identifiers in the saved file.
     #[arg(long, requires = "to")]
     plain: bool,
+}
+
+#[derive(Subcommand)]
+enum MirrorCommand {
+    /// Let phones in this network see this computer.
+    On,
+    Off,
+    Volume {
+        #[arg(value_parser = clap::value_parser!(u8).range(..=100))]
+        percent: u8,
+    },
+    Mute {
+        switch: Switch,
+    },
+    /// Every phone has to type a code again.
+    Forget,
+}
+
+#[derive(Subcommand)]
+enum HandoffCommand {
+    /// Leave a note for a phone. It fetches it with its shortcut.
+    Note {
+        text: String,
+        /// As a reminder.
+        #[arg(long)]
+        task: bool,
+        #[arg(long, conflicts_with = "task")]
+        link: bool,
+        /// Name or identifier. Can be left out if there is only one phone.
+        #[arg(long)]
+        phone: Option<String>,
+    },
+    /// Print a whole note. A link is never opened.
+    Show {
+        id: String,
+    },
+    /// Mark a note as done.
+    Done {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+    /// Let a phone control music, volume and slides, or only see how busy this computer is.
+    Allow {
+        /// At most 480.
+        #[arg(long, default_value_t = 60)]
+        minutes: u32,
+        /// Load, memory, free space and battery instead of control.
+        #[arg(long)]
+        summary: bool,
+        #[arg(long)]
+        phone: Option<String>,
+    },
+    /// Take both back at once.
+    Stop {
+        #[arg(long)]
+        phone: Option<String>,
+    },
+    /// Do not lock the screen this time.
+    StayUnlocked,
 }
 
 #[derive(Subcommand)]
@@ -857,6 +931,8 @@ async fn run(options: Options) -> anyhow::Result<ExitCode> {
         Command::Inspect(command) => inspect(command, &mut client, json).await?,
         Command::Rules(command) => return rules(command, &mut client, &socket, json).await,
         Command::Backup(command) => return back_up(command, &mut client, &socket, json).await,
+        Command::Mirror { change } => mirror(change, &mut client, json).await?,
+        Command::Handoff { change } => handoff(change, &mut client, json).await?,
         Command::Phones => {
             let wireless = snapshot(&mut client).await?.wireless;
             if json {
@@ -1530,6 +1606,178 @@ fn background(switch: Option<Switch>, json: bool) -> anyhow::Result<ExitCode> {
         println!("{}", if on { "on" } else { "off" });
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn mirror(
+    change: Option<MirrorCommand>,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    let state = snapshot(client).await?.mirror;
+    let request = match change {
+        None if json => return print_json(&state),
+        None => {
+            println!(
+                "{}",
+                match &state.stage {
+                    MirrorStage::Off => "Off. Phones do not see this computer.".into(),
+                    MirrorStage::Starting => "Starting.".into(),
+                    MirrorStage::Waiting =>
+                        format!("Phones see “{}”.", printable(&state.settings.name)),
+                    MirrorStage::Code { pin } => format!("Type this code on the phone: {pin}"),
+                    MirrorStage::Showing { phone } =>
+                        format!("{} shows its screen.", printable(phone)),
+                    MirrorStage::Problem { reason, detail } => format!(
+                        "Off: {reason:?} {}. The window tells what to do.",
+                        printable(detail.as_deref().unwrap_or_default())
+                    ),
+                }
+            );
+            return Ok(());
+        }
+        Some(MirrorCommand::On) => Request::SwitchMirror { on: true },
+        Some(MirrorCommand::Off) => Request::SwitchMirror { on: false },
+        Some(MirrorCommand::Volume { percent }) => Request::MirrorSound {
+            sound: MirrorSound {
+                volume: percent,
+                ..state.sound
+            },
+        },
+        Some(MirrorCommand::Mute { switch }) => Request::MirrorSound {
+            sound: MirrorSound {
+                muted: matches!(switch, Switch::On),
+                ..state.sound
+            },
+        },
+        Some(MirrorCommand::Forget) => Request::ForgetMirrored,
+    };
+    client.call(request).await?;
+    Ok(())
+}
+
+async fn handoff(
+    change: Option<HandoffCommand>,
+    client: &mut Client,
+    json: bool,
+) -> anyhow::Result<()> {
+    let state = snapshot(client).await?;
+    let phones = &state.wireless.phones;
+    let chosen = |phone: Option<String>| {
+        chosen_phone(phones, phone.as_deref()).map(|phone| phone.id.clone())
+    };
+    let request = match change {
+        None if json => return print_json(&state.handoff),
+        None => {
+            print!("{}", handoff_text(&state));
+            return Ok(());
+        }
+        Some(HandoffCommand::Note {
+            text,
+            task,
+            link,
+            phone,
+        }) => Request::SendNote {
+            phone: chosen(phone)?,
+            kind: match (task, link) {
+                (true, _) => NoteKind::Task,
+                (_, true) => NoteKind::Link,
+                _ => NoteKind::Text,
+            },
+            text,
+        },
+        Some(HandoffCommand::Show { id }) => {
+            let Reply::NoteText { text, link } = client.call(Request::NoteText { id }).await?
+            else {
+                anyhow::bail!(UNEXPECTED);
+            };
+            if json {
+                return print_json(&serde_json::json!({ "text": text, "link": link }));
+            }
+            let kept = |c: &char| !steers(*c) && (!c.is_control() || matches!(c, '\n' | '\t'));
+            println!("{}", text.chars().filter(kept).collect::<String>());
+            return Ok(());
+        }
+        Some(HandoffCommand::Done { id }) => Request::FinishNote { id },
+        Some(HandoffCommand::Remove { id }) => Request::RemoveNote { id },
+        Some(HandoffCommand::Allow {
+            minutes,
+            summary,
+            phone,
+        }) => Request::AllowControl {
+            id: chosen(phone)?,
+            grant: if summary {
+                Grant::Summary
+            } else {
+                Grant::Actions
+            },
+            minutes: Some(minutes),
+        },
+        Some(HandoffCommand::Stop { phone }) => {
+            let id = chosen(phone)?;
+            let first = Request::AllowControl {
+                id: id.clone(),
+                grant: Grant::Actions,
+                minutes: None,
+            };
+            client.call(first).await?;
+            Request::AllowControl {
+                id,
+                grant: Grant::Summary,
+                minutes: None,
+            }
+        }
+        Some(HandoffCommand::StayUnlocked) => Request::StayUnlocked,
+    };
+    client.call(request).await?;
+    Ok(())
+}
+
+fn handoff_text(state: &Snapshot) -> String {
+    let name = |id: &str| {
+        let phone = state.wireless.phones.iter().find(|p| p.id == id);
+        phone.map_or("a removed phone".into(), |p| printable(&p.name))
+    };
+    let mut lines = Vec::new();
+    for phone in &state.wireless.phones {
+        let may = [
+            (phone.control, "control this computer"),
+            (phone.summary, "see how busy it is"),
+        ];
+        for (until, what) in may {
+            if let Some(until) = until {
+                let minutes = (until - chrono::Utc::now().timestamp_millis()).max(0) / 60_000;
+                lines.push(format!(
+                    "{} may {what} for {minutes} more minutes",
+                    printable(&phone.name)
+                ));
+            }
+        }
+    }
+    for note in &state.handoff.notes {
+        let way = if note.incoming { "from" } else { "to" };
+        let done = if note.done.is_some() { ", done" } else { "" };
+        let kind = format!("{:?}", note.kind).to_lowercase();
+        let text: String = note.text.chars().filter(|c| !steers(*c)).collect();
+        let text = text.replace(char::is_control, " ");
+        lines.push(format!(
+            "{}  {kind} {way} {}{done}: {text}",
+            note.id,
+            name(&note.phone)
+        ));
+    }
+    for done in &state.handoff.actions {
+        let problem = done.problem.as_deref().map(|p| format!(": {p}"));
+        lines.push(format!(
+            "{} did “{}”{}",
+            name(&done.phone),
+            done.action,
+            problem.unwrap_or_default()
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("Nothing was exchanged, and no phone may control this computer.".into());
+    }
+    lines.join("\n") + "\n"
 }
 
 async fn integrations(

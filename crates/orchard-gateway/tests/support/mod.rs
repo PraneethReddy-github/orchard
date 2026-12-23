@@ -9,8 +9,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use orchard_gateway::{
-    Backend, BackendError, Bytes, Clip, Config, Device, Download, Gateway, ImageFormat, OfferFile,
-    OfferState, OutboxItem, Pairing, Running, Scope, Sink, TokenHash, Upload,
+    Action, Backend, BackendError, Bytes, Clip, Config, Device, Download, Gateway, ImageFormat,
+    NoteKind, OfferFile, OfferState, OutNote, OutboxItem, Pairing, Running, Scope, Sink, TokenHash,
+    Upload,
 };
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use sha2::{Digest, Sha256};
@@ -72,6 +73,8 @@ pub struct Inner {
     /// Slows finishing, clipboard delivery and enrolling.
     pub delay: Duration,
     pub asked_from: Vec<std::net::IpAddr>,
+    pub notes: Vec<(NoteKind, String)>,
+    pub acted: Vec<Action>,
 }
 
 pub struct Memory {
@@ -323,6 +326,34 @@ impl Backend for Memory {
                 done: false,
             }),
         })
+    }
+
+    async fn note_in(&self, _: &Device, kind: NoteKind, text: String) -> Result<(), BackendError> {
+        self.state().notes.push((kind, text));
+        Ok(())
+    }
+
+    async fn notes_out(&self, _: &Device) -> Result<Vec<OutNote>, BackendError> {
+        let note = |(at, (kind, text)): (usize, &(NoteKind, String))| OutNote {
+            id: format!("n{at}"),
+            kind: *kind,
+            text: text.clone(),
+        };
+        Ok(self.state().notes.iter().enumerate().map(note).collect())
+    }
+
+    async fn note_taken(&self, _: &Device, note: &str) -> Result<(), BackendError> {
+        self.state().seen.push(note.into());
+        Ok(())
+    }
+
+    async fn control(&self, _: &Device, action: Action) -> Result<String, BackendError> {
+        self.state().acted.push(action);
+        Ok("Done.".into())
+    }
+
+    async fn resources(&self, _: &Device) -> Result<Vec<String>, BackendError> {
+        Ok(vec!["Load: 1".into(), "Memory: 2".into()])
     }
 
     async fn outbox(&self, _: &Device) -> Result<Vec<OutboxItem>, BackendError> {

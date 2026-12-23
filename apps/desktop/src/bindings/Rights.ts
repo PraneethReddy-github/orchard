@@ -7,4 +7,8 @@ export type Rights = { send_clipboard: boolean, get_clipboard: boolean, send_fil
 /**
  * Files from this phone are taken without a question.
  */
-without_asking: boolean, };
+without_asking: boolean, 
+/**
+ * Exchange short texts, tasks and links.
+ */
+notes: boolean, };

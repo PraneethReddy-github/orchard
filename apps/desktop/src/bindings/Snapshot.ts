@@ -7,7 +7,9 @@ import type { DesktopState } from "./DesktopState";
 import type { DriveSpace } from "./DriveSpace";
 import type { ExplorerState } from "./ExplorerState";
 import type { ExportState } from "./ExportState";
+import type { Handoff } from "./Handoff";
 import type { Imports } from "./Imports";
+import type { MirrorState } from "./MirrorState";
 import type { RememberedDevice } from "./RememberedDevice";
 import type { RulesState } from "./RulesState";
 import type { Upkeep } from "./Upkeep";
@@ -24,4 +26,4 @@ simulated: boolean, bus: Bus, connected: Array<ConnectedDevice>, remembered: Arr
 /**
  * Drives of archives that are connected.
  */
-drives: Array<DriveSpace>, explorer: ExplorerState, backups: BackupsState, rules: RulesState, };
+drives: Array<DriveSpace>, explorer: ExplorerState, backups: BackupsState, rules: RulesState, handoff: Handoff, mirror: MirrorState, };

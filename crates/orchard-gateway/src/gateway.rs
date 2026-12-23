@@ -59,6 +59,7 @@ impl Gateway {
             limits: limits.clone(),
             addresses: counted.clone(),
             replays: Replays::default(),
+            tickets: Default::default(),
             images: Semaphore::new(limits.image_buffers),
         }));
         let context = Arc::new(Context {

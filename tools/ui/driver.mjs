@@ -72,7 +72,7 @@ export class App {
       GDK_BACKEND: "x11",
       LIBGL_ALWAYS_SOFTWARE: "1",
       NO_AT_BRIDGE: "1",
-      ...env,
+      ...(typeof env === "function" ? env(this.home) : env),
     };
     delete this.env.WAYLAND_DISPLAY;
     this.#spawn("Xvfb", [

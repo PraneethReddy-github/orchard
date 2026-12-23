@@ -411,6 +411,8 @@ mod tests {
             desktop: DesktopState::default(),
             upkeep: Upkeep::default(),
             wireless: Wireless::default(),
+            handoff: Default::default(),
+            mirror: Default::default(),
             export: ExportState::default(),
             drives: Vec::new(),
             explorer: crate::explore::ExplorerState::default(),

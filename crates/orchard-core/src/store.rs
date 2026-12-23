@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_space.sql"),
     include_str!("../migrations/0007_rules.sql"),
     include_str!("../migrations/0008_deliveries.sql"),
+    include_str!("../migrations/0009_notes.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +94,10 @@ pub struct DesktopSettings {
     pub start_with_session: bool,
     /// Adds “Send to iPhone” to Dolphin and Nautilus.
     pub file_managers: bool,
+    /// Lock the screen after this device was unplugged.
+    pub lock_with: Option<String>,
+    /// Seconds until then.
+    pub lock_after: u16,
 }
 
 impl Default for DesktopSettings {
@@ -103,6 +108,8 @@ impl Default for DesktopSettings {
             shortcuts: false,
             start_with_session: false,
             file_managers: false,
+            lock_with: None,
+            lock_after: 30,
         }
     }
 }

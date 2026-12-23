@@ -57,6 +57,19 @@ const snapshot: Snapshot = {
   explorer: { home: '/home/me', changes: 0, copy: null, mounts: [], bookmarks: [] },
   export: { folder: '', task: null, plan: null, result: null, problem: null },
   upkeep: { replicas: [], folders: {} },
+  mirror: {
+    settings: {
+      name: 'Orchard',
+      port: 7100,
+      full_screen: false,
+      rotate: 'none',
+      visible_minutes: 10,
+    },
+    stage: { stage: 'off' },
+    sound: { volume: 100, muted: false, output: null },
+    known: 0,
+  },
+  handoff: { notes: [], question: null, actions: [], locking: null, lock_problem: null },
   wireless: {
     state: { state: 'off' },
     phones: [],
