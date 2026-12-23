@@ -20,7 +20,6 @@ use orchard_service::hub::{Hub, Timing};
 use orchard_service::importer::Importer;
 use orchard_service::inspector::Inspector;
 use orchard_service::keeper::Keeper;
-use orchard_service::menus::show_in_file_managers;
 use orchard_service::mirror::Mirror;
 use orchard_service::pasteboard::Pasteboard;
 use orchard_service::rules::Rules;
@@ -169,14 +168,6 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
     if let Err(error) = refresh_session_entry(&paths.autostart) {
         tracing::warn!(%error, "the entry that starts this service with the session is out of date");
     }
-    // The program may have moved.
-    if hub
-        .settings()
-        .is_ok_and(|settings| settings.desktop.file_managers)
-        && let Err(error) = show_in_file_managers(&paths.shared, true)
-    {
-        tracing::warn!(%error, "the entries in the menus of file managers are out of date");
-    }
     tracing::info!(simulated, "service ready");
 
     let mut terminate = signal(SignalKind::terminate())?;
@@ -193,6 +184,7 @@ async fn run(options: &Options, paths: &Paths, lock: &InstanceLock) -> anyhow::R
         () = extend.run() => {}
         () = mirror.run() => {}
         () = orchard_service::away::run(hub.clone()) => {}
+        () = orchard_service::menus::run(hub.clone(), paths.shared.clone()) => {}
         () = Desktop::new(hub.clone(), pasteboard).run() => {}
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}

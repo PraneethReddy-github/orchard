@@ -272,9 +272,11 @@ async fn handle(app: &App, request: Request) -> Result<Reply, Failure> {
             let stays = hub.snapshot().remembered.iter().any(|d| d.udid == udid);
             if !stays {
                 let (importer, gallery) = (importer.clone(), gallery.clone());
+                let backups = app.backups.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     importer.forget(&udid);
                     gallery.forget(&udid);
+                    backups.forget(&udid);
                 })
                 .await;
             }
@@ -480,7 +482,9 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             let (was_on, is_on) = (was.start_with_session, settings.desktop.start_with_session);
             let (was_shown, is_shown) = (was.file_managers, settings.desktop.file_managers);
             if is_shown != was_shown {
-                show_in_file_managers(&app.shared, is_shown).map_err(|error| Failure {
+                let phones = app.hub.snapshot().wireless.phones;
+                let phones = is_shown.then_some(phones.as_slice());
+                show_in_file_managers(&app.shared, phones).map_err(|error| Failure {
                     code: ErrorCode::Internal,
                     message: format!("The menus of file managers could not be changed: {error}."),
                 })?;
@@ -488,7 +492,9 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
             if is_on != was_on {
                 start_with_session(&app.autostart, is_on).map_err(|error| {
                     if is_shown != was_shown {
-                        let _ = show_in_file_managers(&app.shared, was_shown);
+                        let phones = app.hub.snapshot().wireless.phones;
+                        let phones = was_shown.then_some(phones.as_slice());
+                        let _ = show_in_file_managers(&app.shared, phones);
                     }
                     Failure {
                         code: ErrorCode::Internal,
@@ -503,7 +509,9 @@ fn handle_slow(app: &App, request: Request) -> Result<Reply, Failure> {
                     let _ = start_with_session(&app.autostart, was_on);
                 }
                 if is_shown != was_shown {
-                    let _ = show_in_file_managers(&app.shared, was_shown);
+                    let phones = app.hub.snapshot().wireless.phones;
+                    let phones = was_shown.then_some(phones.as_slice());
+                    let _ = show_in_file_managers(&app.shared, phones);
                 }
                 return Err(failure);
             }

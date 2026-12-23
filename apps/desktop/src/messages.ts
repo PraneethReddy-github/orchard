@@ -60,7 +60,7 @@ const en = {
   'settings.desktop.start_with_session': 'Start in the background when I log in',
   'settings.desktop.file_managers': 'Show “Send to iPhone” in Dolphin and Nautilus',
   'settings.desktop.file_managers.help':
-    'Right-click files or folders. In Nautilus it is below “Scripts”. The phone fetches them with its shortcut from Send & receive. With several phones, choose one there instead.',
+    'Right-click files or folders. In Nautilus it is below “Scripts”. The phone fetches them with its shortcut from Send & receive. With several phones, each has an entry of its own.',
   'settings.clipboard': 'Clipboard history',
   'settings.clipboard.on': 'Keep what I copy',
   'settings.clipboard.persist': 'Also after a restart',
@@ -469,6 +469,7 @@ const en = {
   'inside.saved': 'Saved in {folder}',
   'backups.size': '{size}, {new} of it new',
   'backups.version': 'iOS {version}',
+  'backups.computer': 'Made on {name}',
   'backups.encrypted': 'Encrypted',
   'backups.absent': '{count} files were not sent by the device.',
   'backups.absent.one': '{count} file was not sent by the device.',
