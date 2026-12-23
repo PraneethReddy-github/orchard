@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "category": "Utility",
+    "shortDescription": "Save photos from an iPhone or iPad and exchange files with it",
+    "linux": {
+      "appimage": {
+        "files": {
+          "/usr/bin/orchardd": "../../../target/app/release/orchardd",
+          "/usr/bin/orchard": "../../../target/app/release/orchard",
+          "/usr/share/doc/orchard/third-party.txt": "../../../target/app/third-party.txt"
+        }
+      }
+    }
+  }
+}

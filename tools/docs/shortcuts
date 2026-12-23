@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Writes docs/shortcuts.md from the recipes that the window shows.
+// With --check it only tells whether the file is current.
+import { readFileSync, writeFileSync } from "node:fs";
+import { recipes } from "../../apps/desktop/src/recipes.ts";
+
+const file = new URL("../../docs/shortcuts.md", import.meta.url);
+const intro = `# Shortcuts
+
+Clipboard, files and notes travel between phone and computer with actions of Apple's Shortcuts app.
+Nothing is installed on the phone, and no web page is involved. This needs a network. Over the
+cable, use Photos and Files in Orchard instead.
+
+The window shows the same steps with your own address, under Send & receive, Setup guide.
+**These steps follow Apple's descriptions of the actions. They were not tried on an iPhone yet.**
+Action names are the English ones of iOS 17 and later.
+
+## Before
+
+1. Send & receive, choose how phones reach the computer, Switch on.
+   - *Through Tailscale* works everywhere between your own devices. Install Tailscale on both.
+   - *With my own name and certificate* works in your network, or wherever that name leads.
+2. An iPhone accepts only certificates that it trusts. Never switch that off. If there is no such
+   way, use the cable.
+3. Make the shortcut “Orchard” first. It holds the address and the key, and all others ask it.
+4. Click Connect a phone, run “Pair with Orchard”, type the code and compare the name. The code counts
+   once and only for a few minutes. Paste the key into “Orchard”.
+5. Try “Send Clipboard to Linux” with a harmless word.
+
+## Start them quickly
+
+- Settings, Accessibility, Touch, Back Tap: double tap sends the clipboard, triple tap gets it.
+- The Action Button, a widget on the Home Screen, or the Share Sheet.
+
+## Take access back
+
+Send & receive, the phone, Remove this phone. The key in the shortcut is worth nothing from then on. To
+give a phone a new key, pair it again and choose its name under “This is”. The old key ends then. Delete the shortcuts if you give the phone away.
+`;
+
+const lines = [intro];
+function write(steps, depth) {
+  steps.forEach((step, index) => {
+    const start = `${"   ".repeat(depth)}${index + 1}. `;
+    if (typeof step === "string") {
+      lines.push(start + step);
+      return;
+    }
+    lines.push(start + step.when);
+    write(step.then, depth + 1);
+    if (step.otherwise) {
+      lines.push(`${"   ".repeat(depth + 1)}\n${"   ".repeat(depth + 1)}Otherwise:\n`);
+      write(step.otherwise, depth + 1);
+    }
+  });
+}
+for (const recipe of recipes("https://YOUR-COMPUTER:PORT")) {
+  lines.push(`## ${recipe.name}\n`);
+  write(recipe.steps, 0);
+  lines.push("");
+}
+const text = lines.join("\n").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+if (process.argv[2] === "--check") {
+  if (readFileSync(file, "utf8") !== text) {
+    console.error("docs/shortcuts.md is old. Run tools/docs/shortcuts.");
+    process.exit(1);
+  }
+} else writeFileSync(file, text);

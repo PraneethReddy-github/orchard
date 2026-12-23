@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Orchard
+GenericName=iPhone and iPad Manager
+Comment=Save photos from an iPhone or iPad, back it up and exchange files with it
+Exec=orchard-desktop
+Icon=local.orchard.Orchard
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=iPhone;iPad;photos;import;backup;clipboard;
+StartupNotify=true
+StartupWMClass=orchard-desktop

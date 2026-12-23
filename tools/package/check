@@ -1,0 +1,91 @@
+#!/bin/sh
+# Installs, starts, upgrades and removes the packages in clean containers. Part names run a
+# subset: deb rpm appimage. Needs what tools/package/build made.
+set -u
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+packages=$root/artifacts/packages
+(cd "$packages" && sha256sum --quiet -c SHA256SUMS) || exit 1
+
+# Runs as root in a container that is thrown away, so the user is made up there.
+smoke='
+smoke() {
+  export HOME=/home/person XDG_RUNTIME_DIR=/run/person DISPLAY=:9 GDK_BACKEND=x11 \
+    LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+  echo "person:x:1000:1000::/home/person:/bin/sh" >> /etc/passwd; echo "person:x:1000:" >> /etc/group
+  mkdir -p $HOME $XDG_RUNTIME_DIR; chown -R 1000:1000 $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
+  setpriv --reuid 1000 --regid 1000 --clear-groups Xvfb :9 -nolisten tcp >/dev/null 2>&1 &
+  sleep 2
+  as() { setpriv --reuid 1000 --regid 1000 --clear-groups "$@"; }
+  # The window starts the service, and the command reaches it.
+  as dbus-run-session -- $1 > /tmp/window.log 2>&1 &
+  for _ in $(seq 60); do as $2 --json health > /tmp/health 2>/dev/null && break; sleep 0.5; done
+  grep -q "\"version\": *\"$3\"" /tmp/health || { cat /tmp/health /tmp/window.log; echo "no answer"; exit 1; }
+  sleep 3
+  as xdotool search --name "^Orchard$" > /tmp/found || { cat /tmp/window.log; echo "no window"; exit 1; }
+  if [ -n "${4:-}" ]; then import -window root "$4"; fi
+  pkill -x orchard-desktop || true
+}
+'
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)
+
+part_deb() {
+  podman run --rm --init --security-opt label=disable -v "$packages:/packages:ro" -v "$1:/out" \
+    docker.io/library/debian:trixie-slim sh -euc "$smoke"'
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends xvfb xdotool dbus-daemon dbus-x11 imagemagick desktop-file-utils procps fonts-noto-core > /tmp/apt 2>&1
+    apt-get install -y -qq --no-install-recommends /packages/orchard_'"$version"'_amd64.deb >> /tmp/apt 2>&1 || { tail /tmp/apt; exit 1; }
+    desktop-file-validate /usr/share/applications/local.orchard.Orchard.desktop
+    for file in /usr/bin/orchard*; do ldd "$file" | grep "not found" && exit 1; done
+    smoke orchard-desktop orchard '"$version"' /out/deb.png
+    # The same data after an upgrade, with a version that is a little higher.
+    before=$(stat -c %i /home/person/.local/share/orchard/orchard.db)
+    dpkg-deb -R /packages/orchard_'"$version"'_amd64.deb /tmp/next
+    sed -i "s/^Version: .*/Version: '"$version"'+1/" /tmp/next/DEBIAN/control
+    dpkg-deb --root-owner-group --build /tmp/next /tmp/next.deb > /dev/null
+    dpkg -i /tmp/next.deb > /dev/null
+    orchard --version
+    test "$before" = "$(stat -c %i /home/person/.local/share/orchard/orchard.db)"
+    dpkg -P orchard > /dev/null
+    test ! -e /usr/bin/orchard; test ! -e /usr/share/doc/orchard
+    test -s /home/person/.local/share/orchard/orchard.db
+  '
+}
+part_rpm() {
+  podman run --rm --init --security-opt label=disable -v "$packages:/packages:ro" -v "$1:/out" \
+    registry.fedoraproject.org/fedora:43 sh -euc "$smoke"'
+    dnf -y -q --setopt=install_weak_deps=False install xorg-x11-server-Xvfb xdotool dbus-daemon ImageMagick procps-ng google-noto-sans-fonts util-linux > /tmp/dnf 2>&1 || { tail /tmp/dnf; exit 1; }
+    dnf -y -q --setopt=install_weak_deps=False install --nogpgcheck /packages/orchard-'"$version"'-1.x86_64.rpm >> /tmp/dnf 2>&1 || { tail /tmp/dnf; exit 1; }
+    for file in /usr/bin/orchard*; do ldd "$file" | grep "not found" && exit 1; done
+    smoke orchard-desktop orchard '"$version"' /out/rpm.png
+    rpm -e orchard
+    test ! -e /usr/bin/orchard
+    test -s /home/person/.local/share/orchard/orchard.db
+  '
+}
+part_appimage() {
+  # Only what a desktop has anyway. Containers have no FUSE, so it unpacks itself.
+  podman run --rm --init --security-opt label=disable -v "$packages:/packages:ro" -v "$1:/out" \
+    docker.io/library/debian:trixie-slim sh -euc "$smoke"'
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends xvfb xdotool dbus-daemon dbus-x11 imagemagick procps fonts-noto-core libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libharfbuzz0b libfribidi0 libasound2t64 libgpg-error0 libcom-err2 shared-mime-info > /tmp/apt 2>&1 || { tail /tmp/apt; exit 1; }
+    cd /tmp && /packages/Orchard-'"$version"'-x86_64.AppImage --appimage-extract > /dev/null
+    chmod -R a+rX /tmp/squashfs-root
+    smoke /tmp/squashfs-root/AppRun "/tmp/squashfs-root/AppRun --command" '"$version"' /out/appimage.png
+  '
+}
+
+out=$root/artifacts/package-screens
+mkdir -p "$out"
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+failed=0
+for part in ${*:-deb rpm appimage}; do
+  "part_$part" "$out" > "$logs/$part" 2>&1 &
+  echo "$part $!" >> "$logs/list"
+done
+while read -r part process; do
+  if wait "$process"; then echo "ok    $part"; else echo "FAIL  $part"; tail -n 25 "$logs/$part"; failed=1; fi
+done < "$logs/list"
+exit $failed

@@ -1,0 +1,33 @@
+# Made from the programs that tools/package/build put into target/app/root.
+id: local.orchard.Orchard
+runtime: org.gnome.Platform
+runtime-version: "49"
+sdk: org.gnome.Sdk
+command: orchard-desktop
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The system service that reaches devices.
+  - --filesystem=/run/usbmuxd
+  # Folders for photos and backups, also on other drives, are found again without asking.
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.mpris.MediaPlayer2.*
+  - --own-name=org.kde.*
+modules:
+  - name: orchard
+    buildsystem: simple
+    build-commands:
+      - cp -a bin/. /app/bin/
+      - cp -a share/. /app/share/
+    sources:
+      - type: dir
+        path: ../../target/app/root/usr

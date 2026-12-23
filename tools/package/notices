@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+// Lists every library that is part of the programs, with its license texts.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const isText = (name) =>
+  /^(licen[cs]e|copying|notice|copyright|unlicense)/i.test(name);
+function textsIn(folder) {
+  return readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && isText(entry.name))
+    .map((entry) => readFileSync(join(folder, entry.name), "utf8").trim());
+}
+const found = [];
+
+const data = JSON.parse(
+  execFileSync(
+    "cargo",
+    [
+      "metadata",
+      "--format-version=1",
+      "--locked",
+      "--filter-platform=x86_64-unknown-linux-gnu",
+    ],
+    { maxBuffer: 1 << 28 },
+  ),
+);
+const packages = new Map(data.packages.map((p) => [p.id, p]));
+const nodes = new Map(data.resolve.nodes.map((n) => [n.id, n]));
+const seen = new Set();
+const next = [...data.workspace_members];
+while (next.length > 0) {
+  const id = next.pop();
+  if (seen.has(id)) continue;
+  seen.add(id);
+  // What only tests or build scripts need is not in the programs.
+  for (const dep of nodes.get(id).deps)
+    if (dep.dep_kinds.some((k) => k.kind === null)) next.push(dep.pkg);
+}
+for (const id of seen) {
+  const p = packages.get(id);
+  if (p.source === null) continue;
+  const texts = textsIn(dirname(p.manifest_path));
+  found.push({
+    name: p.name,
+    version: p.version,
+    license: p.license ?? "see text",
+    texts,
+  });
+}
+
+const lock = JSON.parse(readFileSync("apps/desktop/package-lock.json", "utf8"));
+for (const [path, p] of Object.entries(lock.packages)) {
+  const folder = join("apps/desktop", path);
+  if (path === "" || p.dev || p.optional || !existsSync(folder)) continue;
+  const name = path.split("node_modules/").at(-1);
+  found.push({
+    name,
+    version: p.version,
+    license: p.license ?? "see text",
+    texts: textsIn(folder),
+  });
+}
+
+found.sort((a, b) => a.name.localeCompare(b.name));
+console.log("Orchard contains these libraries.\n");
+for (const { name, version, license } of found)
+  console.log(`${name} ${version}: ${license}`);
+// Many share one text, so each is printed once.
+const byText = new Map();
+for (const { name, texts } of found)
+  for (const text of texts)
+    byText.set(text, [...(byText.get(text) ?? []), name]);
+for (const [text, names] of byText)
+  console.log(
+    `\n${"=".repeat(78)}\n${[...new Set(names)].join(", ")}\n\n${text}`,
+  );

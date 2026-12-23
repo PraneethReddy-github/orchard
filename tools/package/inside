@@ -1,0 +1,87 @@
+#!/bin/sh
+# Builds the packages. Runs inside the container, started by tools/package/build.
+set -eu
+umask 022
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+out=artifacts/packages
+app=target/app
+root=$app/root
+id=local.orchard.Orchard
+here=tools/package
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+rm -rf "$root" "$out"
+mkdir -p "$out" "$root/usr/bin" "$root/usr/share/doc/orchard"
+
+(cd apps/desktop && npx vite build --logLevel error)
+# The paths of this computer do not belong into the programs.
+RUSTFLAGS="--remap-path-prefix=/work=. --remap-path-prefix=/opt/cargo/registry=registry" \
+  cargo build --release --locked --quiet -j10 --target-dir "$app" \
+  -p orchard-desktop -p orchard-service --features orchard-desktop/custom-protocol
+"$here/notices" > "$app/third-party.txt"
+
+for program in orchard orchardd orchard-desktop; do
+  install -m 755 "$app/release/$program" "$root/usr/bin/$program"
+  strip --strip-unneeded "$root/usr/bin/$program"
+done
+install -Dm 644 "$here/$id.desktop" -t "$root/usr/share/applications"
+install -Dm 644 "$here/$id.metainfo.xml" -t "$root/usr/share/metainfo"
+icons=apps/desktop/src-tauri/icons
+theme=$root/usr/share/icons/hicolor
+for size in 32x32 64x64 128x128; do
+  install -Dm 644 "$icons/$size.png" "$theme/$size/apps/$id.png"
+done
+install -Dm 644 "$icons/128x128@2x.png" "$theme/256x256/apps/$id.png"
+install -Dm 644 "$icons/icon.svg" "$theme/scalable/apps/$id.svg"
+install -Dm 644 "$app/third-party.txt" -t "$root/usr/share/doc/orchard"
+if [ -d docs ]; then cp docs/*.md "$root/usr/share/doc/orchard/"; fi
+find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+
+# DEB. The libraries are read from the programs.
+deb=$app/deb
+rm -rf "$deb"
+mkdir -p "$deb/debian"
+cp -a "$root/." "$deb/"
+printf 'Source: orchard\n\nPackage: orchard\nArchitecture: amd64\n' > "$deb/debian/control"
+needs=$(cd "$deb" && dpkg-shlibdeps -O usr/bin/* | sed 's/^shlibs:Depends=//')
+rm -r "$deb/debian"
+mkdir "$deb/DEBIAN"
+cat > "$deb/DEBIAN/control" <<CONTROL
+Package: orchard
+Version: $version
+Architecture: amd64
+Maintainer: Orchard <orchard@localhost>
+Installed-Size: $(du -sk "$deb/usr" | cut -f1)
+Section: utils
+Priority: optional
+Depends: $needs, usbmuxd, util-linux, libglib2.0-bin
+Recommends: ffmpeg, libheif-examples, libheif-plugin-libde265, libheif-plugin-x265, xdg-desktop-portal, bubblewrap, libsecret-1-0
+Suggests: ifuse, passt, uxplay, avahi-daemon, pulseaudio-utils, wireplumber
+Description: Save photos from an iPhone or iPad and exchange files with it
+ Orchard imports photos and videos and proves that they arrived, makes backups
+ and looks into them, and exchanges the clipboard and files with the phone
+ through the Shortcuts app. Nothing on the phone is deleted.
+CONTROL
+find "$deb" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/orchard_${version}_amd64.deb" > /dev/null
+
+# RPM from the same files.
+rpm=$PWD/$app/rpm
+rm -rf "$rpm"
+mkdir -p "$rpm"
+rpmbuild -bb --quiet --target x86_64 \
+  --define "_topdir $rpm" --define "root_folder $PWD/$root" --define "app_version $version" \
+  --define "_build_id_links none" --define "use_source_date_epoch_as_buildtime 1" \
+  --define "clamp_mtime_to_source_date_epoch 1" --define "_buildhost localhost" \
+  "$here/orchard.spec"
+cp "$rpm"/RPMS/x86_64/*.rpm "$out/"
+
+# AppImage. Its tools are downloaded once and must stay the same.
+export XDG_CACHE_HOME=/npm/tools APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1
+same_tools() { (cd "$XDG_CACHE_HOME/tauri" && sha256sum --quiet -c "/work/$here/tools.sha256"); }
+if [ -d "$XDG_CACHE_HOME/tauri" ]; then same_tools; fi
+(cd apps/desktop && CARGO_TARGET_DIR="$OLDPWD/$app" npx tauri bundle --bundles appimage \
+  --config "../../$here/bundle.json" --ci)
+# The first time they come during the build, so its result counts only if they are the known ones.
+same_tools
+cp "$app"/release/bundle/appimage/*.AppImage "$out/Orchard-$version-x86_64.AppImage"
+(cd "$out" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.orchard.Orchard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Orchard</name>
+  <summary>Save photos from an iPhone or iPad and exchange files with it</summary>
+  <description>
+    <p>Orchard saves the photos and videos of an iPhone or iPad and proves that they arrived. It makes backups, looks into them, and exchanges the clipboard and files with the phone through the Shortcuts app. Nothing on the phone is deleted.</p>
+  </description>
+  <launchable type="desktop-id">local.orchard.Orchard.desktop</launchable>
+  <provides>
+    <binary>orchard-desktop</binary>
+    <binary>orchard</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+</component>

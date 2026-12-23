@@ -1,0 +1,6 @@
+#!/bin/sh
+# Builds DEB, RPM and AppImage into artifacts/packages.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
+exec "$root/tools/dev/run" env SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" tools/package/inside

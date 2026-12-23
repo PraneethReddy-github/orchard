@@ -10,7 +10,7 @@ trap 'rm -rf "$logs"' EXIT
 leg_test() { "$run" cargo test --frozen -j6 --workspace --features orchard-service/simulation --target-dir target/test; }
 leg_lint() { "$run" sh -c 'cargo fmt --all --check && cargo clippy --frozen -j6 --workspace --all-targets --features orchard-service/simulation --target-dir target/lint -- -D warnings'; }
 leg_types() { "$run" sh -c 'cd apps/desktop && npm run --silent typecheck'; }
-leg_weblint() { "$run" sh -c 'cd apps/desktop && npm run --silent lint'; }
+leg_weblint() { "$run" sh -c 'node tools/docs/shortcuts --check && cd apps/desktop && npm run --silent lint'; }
 leg_webtest() { "$run" sh -c 'cd apps/desktop && npm test --silent'; }
 
 # Containers do not share cargo's download lock, so fetch once before splitting up.
