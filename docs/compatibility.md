@@ -52,4 +52,4 @@ device.
 - Orchard cannot see what a phone does until a shortcut runs on it. There is no way for it to push.
 - Very large files are too much for Shortcuts, which holds them in memory. Use the cable.
 - An interrupted upload from a shortcut begins again.
-- Only one computer should use a backup folder at a time.
+- Computers that share a backup folder take turns for each device, and all need version 0.2.1 or later.

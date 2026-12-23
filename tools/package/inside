@@ -33,6 +33,7 @@ done
 install -Dm 644 "$icons/128x128@2x.png" "$theme/256x256/apps/$id.png"
 install -Dm 644 "$icons/icon.svg" "$theme/scalable/apps/$id.svg"
 install -Dm 644 "$app/third-party.txt" -t "$root/usr/share/doc/orchard"
+install -m 644 LICENSE "$root/usr/share/doc/orchard/copyright"
 if [ -d docs ]; then cp docs/*.md "$root/usr/share/doc/orchard/"; fi
 find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
@@ -52,6 +53,7 @@ Architecture: amd64
 Maintainer: Orchard <orchard@localhost>
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Section: utils
+Homepage: https://github.com/PraneethReddy-github/orchard
 Priority: optional
 Depends: $needs, usbmuxd, util-linux, libglib2.0-bin
 Recommends: ffmpeg, libheif-examples, libheif-plugin-libde265, libheif-plugin-x265, xdg-desktop-portal, bubblewrap, libsecret-1-0
