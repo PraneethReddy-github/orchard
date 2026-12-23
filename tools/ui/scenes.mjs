@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import https from "node:https";
 import { createServer } from "node:net";
-import { chmod, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { phone, tablet } from "./devices.mjs";
@@ -81,8 +88,8 @@ const scenes = {
     const app = await start({ devices: [device], size: small });
     await app.sees("Not trusted");
     await app.shoot("untrusted-1366-light");
-    // Photos, Clipboard, Storage, Files, Send & receive, the device, Settings, then the only action.
-    for (let i = 0; i < 8; i++) await app.press(TAB);
+    // Photos, Clipboard, Storage, Files, Send & receive, the device, the bell, Settings, then the only action.
+    for (let i = 0; i < 9; i++) await app.press(TAB);
     assert.equal(
       await app.run("document.activeElement.innerText"),
       "Ask to trust this computer",
@@ -328,7 +335,7 @@ const scenes = {
     });
     await app.click("Photos");
     await app.sees("41 items");
-    await app.paints(3);
+    await app.paints(1); // How many fit depends on how the months fall.
     // Every tab has its place in a narrow window.
     const right = `Math.max(...[...document.querySelectorAll('.tab')].map((t) => t.getBoundingClientRect().right))`;
     assert.ok(await app.run(`${right} <= innerWidth`));
@@ -684,7 +691,7 @@ const scenes = {
     await writeFile(join(app.home, `device/bb/${ids[1]}`), "changed");
     assert.equal((await app.cli("backup", "create", "--confirm")).code, 0);
     await until("two backups", () =>
-      app.run(`document.querySelectorAll('.made > li').length === 2`),
+      app.run(`document.querySelectorAll('.backups .made > li').length === 2`),
     );
     await app.click("Compare");
     await app.sees("changed (");
@@ -780,7 +787,7 @@ const scenes = {
     await app.sees("Replace and restore");
     await app.shoot("restore-1366-light");
     const { connected } = (await app.request("snapshot")).data;
-    await app.run(`document.querySelector('dialog.wide input').focus()`);
+    await app.run(`document.querySelector('dialog.wide[open] input').focus()`);
     for (const key of [...connected[0].facts.name, ENTER]) await app.press(key);
     await until("it is restored", async () => {
       const { ended } = (await app.request("snapshot")).data.backups;
