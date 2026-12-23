@@ -1,3 +1,8 @@
+<!--
+Edit this before tagging a release. It becomes the text of the GitHub release.
+This comment is not shown.
+-->
+
 First public release of Orchard, a Linux desktop app for iPhone and iPad.
 
 - **Photos and videos:** import the originals over a cable, with edits and Live Photo videos. Every file is read back and compared before it counts as saved. An interrupted import goes on where it was.

@@ -46,6 +46,15 @@ The window and the commands speak JSON lines over a socket that belongs to the u
 window are made from the Rust types by the tests. `docs/shortcuts.md` is made from
 `apps/desktop/src/recipes.ts` by `tools/docs/shortcuts`.
 
+## Release
+
+1. Raise the version in `Cargo.toml`, `apps/desktop/package.json` and both lock files.
+2. Write what is new in `RELEASE_NOTES.md`.
+3. Commit, then `git tag vVERSION && git push origin main vVERSION`.
+
+GitHub then runs all checks, builds the packages, starts each in a container and publishes them. The
+“Release” workflow can also be started by hand, which does all of that without publishing.
+
 For signed updates, set `ORCHARD_UPDATE_KEY` to the 32 bytes of an Ed25519 public key, as
 hexadecimal digits, while building. A folder then needs the AppImage, `orchard-update.json` with `version`, `appimage`,
 `size` and `sha256`, and `orchard-update.json.sig` with the 64 bytes of its signature. Keep the
