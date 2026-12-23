@@ -1025,6 +1025,12 @@ const scenes = {
     await app.sees("Right-click files or folders");
     // The way Nautilus runs it: with names from the folder that it shows.
     const script = join(app.home, "data/nautilus/scripts/Send to iPhone");
+    await until("the script is there", () =>
+      readFile(script).then(
+        () => true,
+        () => false,
+      ),
+    );
     await writeFile(join(app.home, "-one more.txt"), "x");
     execFileSync(script, ["-one more.txt"], { cwd: app.home, env: app.env });
     const { items: all } = await phone("GET", "outbox");
@@ -1059,7 +1065,7 @@ const scenes = {
     );
     await app.sees("A phone can fetch this entry once");
     await app.shoot("clipboard-shared-1366-light");
-    const shared = await phone("GET", "clipboard?form=json");
+    const shared = await phone("GET", "clipboard?as=json");
     assert.match(JSON.stringify(shared), /Gate B14/);
     await app.click("Send & receive");
     await app.sees("on the phone");
