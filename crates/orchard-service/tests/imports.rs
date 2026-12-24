@@ -1639,7 +1639,8 @@ async fn many_small_files_are_all_proven_also_when_the_import_is_paused_between(
     }
     let service = Service::start(files.dir.path(), Arc::default());
     let mut updates = service.updates().await;
-    service.bus.attach(files.device(0));
+    // Slow enough that a quick drive is not done before the pause.
+    service.bus.attach(files.device(5));
     until(&mut updates, |s| new_files(s) == Some(303)).await;
     let archive = service.add_archive(&files.archive()).await;
     let id = service.import(&archive).await.unwrap();
@@ -1647,9 +1648,15 @@ async fn many_small_files_are_all_proven_also_when_the_import_is_paused_between(
         s.imports.jobs.iter().any(|j| j.imported > 20)
     })
     .await;
-    let _ = service.call(Request::PauseImport { job: id }).await;
+    service
+        .call(Request::PauseImport { job: id })
+        .await
+        .unwrap();
     until(&mut updates, |s| state(s, id) != Some(JobState::Running)).await;
-    let _ = service.call(Request::ResumeImport { job: id }).await;
+    service
+        .call(Request::ResumeImport { job: id })
+        .await
+        .unwrap();
     let ended = until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
     let ended = job(&ended, id);
     assert_eq!(
