@@ -282,6 +282,14 @@ async fn until(updates: &mut Updates, wanted: impl Fn(&Snapshot) -> bool) -> Sna
     }
 }
 
+/// After a drive came back. The service looks for it as well and may have been quicker.
+async fn go_on(service: &Service, id: i64) {
+    match service.call(Request::ResumeImport { job: id }).await {
+        Err(ClientError::Refused(f)) if f.code == ErrorCode::UnknownImport => {}
+        other => _ = other.unwrap(),
+    }
+}
+
 fn job(snapshot: &Snapshot, id: i64) -> &JobSummary {
     snapshot.imports.jobs.iter().find(|j| j.id == id).unwrap()
 }
@@ -434,10 +442,7 @@ async fn a_missing_or_different_drive_is_waited_for() {
     assert_eq!(std::fs::read_dir(files.archive()).unwrap().count(), 0);
     std::fs::remove_dir(files.archive()).unwrap();
     std::fs::rename(&away, files.archive()).unwrap();
-    service
-        .call(Request::ResumeImport { job: id })
-        .await
-        .unwrap();
+    go_on(&service, id).await;
     until(&mut updates, |s| state(s, id) == Some(JobState::Done)).await;
     files.assert_arrived();
 }
@@ -1679,7 +1684,7 @@ async fn a_drive_that_leaves_between_small_files_costs_no_file_an_attempt() {
     }
     let service = Service::start(files.dir.path(), Arc::default());
     let mut updates = service.updates().await;
-    service.bus.attach(files.device(2));
+    service.bus.attach(files.device(5));
     until(&mut updates, |s| new_files(s) == Some(203)).await;
     let archive = service.add_archive(&files.archive()).await;
     let id = service.import(&archive).await.unwrap();
@@ -1697,10 +1702,7 @@ async fn a_drive_that_leaves_between_small_files_costs_no_file_an_attempt() {
         until(&mut updates, |s| waits_for(s, id) == Some(WaitFor::Drive)).await;
         std::fs::set_permissions(&manifest, mode(0o600)).unwrap();
         std::fs::rename(&away, files.archive()).unwrap();
-        service
-            .call(Request::ResumeImport { job: id })
-            .await
-            .unwrap();
+        go_on(&service, id).await;
     }
     let ended = until(&mut updates, |s| {
         matches!(state(s, id), Some(JobState::Done | JobState::Incomplete))

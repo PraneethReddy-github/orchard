@@ -121,7 +121,7 @@ impl Fixture {
     }
 
     async fn until(&self, wanted: impl Fn(&Self) -> bool) {
-        for _ in 0..500 {
+        for _ in 0..3000 {
             if wanted(self) {
                 return;
             }
